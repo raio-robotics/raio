@@ -21,6 +21,8 @@ Run one with `python python/examples/<name>.py` from the repository.
 | [`join.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/join.py) | Two tasks of one node at different rates. |
 | [`same_timestamp.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/same_timestamp.py) | A node that receives values and also sends one of its own. |
 | [`action.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/action.py) | Keyboard input from a thread, through an action. |
+| [`spawn.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/spawn.py) | A coroutine of asyncio on a worker thread. |
+| [`spawn_logical.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/spawn_logical.py) | A coroutine on a worker thread, with its result at a logical timestamp. |
 | [`ping_pong.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/ping_pong.py) | A loop of connections with a delay. |
 | [`physical.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/physical.py) | A loop closed by a physical connection. |
 | [`serializer.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/serializer.py) | A connection with its own serializer. |
@@ -46,6 +48,8 @@ Run one with `cargo run --example <name>`.
 | [`fanout.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/fanout.rs) | One output that feeds two inputs, one of them with a delay. |
 | [`action.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/action.rs) | Input from a thread, through an action. |
 | [`foreign.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/foreign.rs) | Awaiting a future of another runtime. |
+| [`spawn.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/spawn.rs) | A long computation on a worker thread. |
+| [`spawn_logical.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/spawn_logical.rs) | A computation on a worker thread, with its output at a logical timestamp. |
 | [`ping_pong.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/ping_pong.rs) | A loop of connections with a delay. |
 | [`physical.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/physical.rs) | A loop closed by a physical connection. |
 | [`serializer.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/serializer.rs) | A connection with its own serializer. |

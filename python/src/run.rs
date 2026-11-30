@@ -147,6 +147,7 @@ fn run_node(
             ports: build_ports(builder, &kinds, serializers),
             node: builder.node(),
             failure: RefCell::new(None),
+            failed_tasks: RefCell::new(Vec::new()),
             start: RefCell::new(Some(start)),
             shutdown,
         }
@@ -154,7 +155,13 @@ fn run_node(
     Runtime::set_idle_hook(release_gil);
     run_node_on(link, create_node(build));
     ACTION_SENDERS.lock().unwrap().clear(); // A value sent from now on finds its action closed.
-    let failure = RUNNING.take().and_then(|running| running.failure.take());
+    let failure = RUNNING.take().and_then(|running| {
+        // An error that no task had awaited when the node ended fails the node too.
+        let mut failed_tasks = running.failed_tasks.take().into_iter();
+        let unawaited_error =
+            failed_tasks.find_map(|ending| ending.upgrade()?.take_unawaited_error());
+        running.failure.take().or(unawaited_error)
+    });
     failure.map_or(Ok(()), Err)
 }
 

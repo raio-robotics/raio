@@ -1,8 +1,10 @@
 //! A node: the handle that its tasks hold, and the scheduler that orders its events by timestamp.
 
 mod alarms;
+mod external;
 mod foreign;
 mod scheduler;
+mod worker_threads;
 
 use std::future::Future;
 use std::rc::Rc;
@@ -10,6 +12,7 @@ use std::task::Poll;
 
 use crate::runtime::{Runtime, WakeKind};
 use crate::time::Time;
+pub use external::ExternalTask;
 pub use scheduler::{EventSink, EventSource, NodeScheduler};
 
 /// Identifies a process of an app. The coordinator is 0, and the nodes count from 1 in the order
@@ -42,8 +45,36 @@ impl Node {
         self.scheduler.timestamp_complete()
     }
 
-    /// Spawn another user task on this node.
-    pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
+    /// Start a future on a worker thread, where it runs in parallel with the node's tasks. The
+    /// task that awaits the returned `ExternalTask` gets the output at a physical timestamp. A
+    /// panic of the future fails the node, whether or not a task awaits it.
+    pub fn spawn<F>(&self, future: F) -> ExternalTask<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        ExternalTask::start(&self.scheduler, future, None)
+    }
+
+    /// Start a future on a worker thread, as `spawn` does. The task that awaits the returned
+    /// `ExternalTask` gets the output at the logical timestamp `delay` after the current one,
+    /// however long the future takes. The node stays before that timestamp until it has the
+    /// output, unless the `ExternalTask` is dropped.
+    pub fn spawn_logical<F>(&self, future: F, delay: Time) -> ExternalTask<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        assert!(delay > Time::ZERO, "spawn_logical needs a positive delay");
+        let output_timestamp = self.scheduler.now() + delay;
+        let is_physical = self.scheduler.is_physical();
+        let scheduled_outputs = &self.scheduler.scheduled_outputs;
+        let scheduled_output = scheduled_outputs.add(output_timestamp, is_physical);
+        ExternalTask::start(&self.scheduler, future, Some(scheduled_output))
+    }
+
+    /// Start a future as another user task on the node's thread.
+    pub fn spawn_internal(&self, task: impl Future<Output = ()> + 'static) {
         self.scheduler.spawn(task);
     }
 
@@ -81,22 +112,6 @@ impl Node {
         })
         .await;
         self.scheduler.now()
-    }
-
-    /// Await a future and request physical resumption, including when it was already complete.
-    pub async fn await_physical<F: Future>(&self, future: F) -> F::Output {
-        let output = future.await;
-        let mut deferred = false;
-        std::future::poll_fn(|cx| {
-            if deferred {
-                return Poll::Ready(());
-            }
-            deferred = true;
-            self.scheduler.defer(Runtime::current_task(cx));
-            Poll::Pending
-        })
-        .await;
-        output
     }
 }
 

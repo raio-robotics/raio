@@ -86,7 +86,9 @@ The two APIs have the same concepts under slightly different names:
 | Declare a task | `#[task]` on an `async` method | `@task` on an `async` method |
 | React to inputs | `#[reaction(a, b)]` on a method | `@reaction(a, b)` on a method |
 | Wait for several things | `select` and `join!` of the `futures` crate | `raio.select`, `raio.gather`, `raio.timeout` |
-| Start another task | `node.spawn(future)` | `raio.spawn(coroutine)` |
+| Start another task | `node.spawn_internal(future)` | `raio.spawn_internal(coroutine)` |
+| Run on a worker thread | `node.spawn(future).await` | `await raio.spawn(coroutine)` |
+| Run on a worker thread, with the output at a logical timestamp | `node.spawn_logical(future, d).await` | `await raio.spawn(coroutine, logical=d)` |
 | Current timestamp | `node.now()` | `raio.now()` |
 | Events from threads | `Action<T>` and its `handle()` | `Action[T]` and its `send` |
 | Connect | `app.connect(&a.out, &b.input).delay(d)` | `raio.connect(a.out, b.inp, delay=d)` |
@@ -100,6 +102,10 @@ The two APIs have the same concepts under slightly different names:
 Port values are serialized with bincode by default, where Python uses pickle. A port that reaches a Python node takes `MessagePackSerializer`; see [Rust and Python in One App](../tutorial/rust-and-python.md).
 
 A Rust task may await a future that Raio does not provide, such as one of another runtime. Its result arrives as a physical event, like a value sent to an action.
+
+`node.spawn(future)` runs a future on a worker thread, in parallel with the node's tasks. The future and its output must be `Send + 'static`, so it cannot hold a port or the `Node`. Its output also arrives as a physical event. Its panic fails the node.
+
+`node.spawn_logical(future, d)` runs a future in the same way, and gives its output at the logical timestamp `d` after the call, however long the future takes. The node stays before that timestamp until it has the output, unless the `ExternalTask` is dropped.
 
 The Rust `App` has no fast-forward mode.
 

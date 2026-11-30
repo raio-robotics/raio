@@ -541,32 +541,266 @@ mod tests {
     }
 
     #[test]
-    fn await_physical_continues_physically_even_when_already_complete() {
+    fn an_external_future_runs_on_a_worker_thread_and_gives_its_output_physically() {
         let (_runtime, scheduler, sink) = node_rig();
         let node = Node {
             scheduler: scheduler.clone(),
         };
-        let (done, result) = oneshot::channel::<i64>();
-        // The future is already ready, so awaiting it will not register a wake.
-        done.send(7).unwrap();
         let seen = Rc::new(Cell::new(None));
         let (out, task_scheduler) = (seen.clone(), scheduler.clone());
         scheduler.run_user(async move {
-            node.wait(1 * MS).await;
-            let value = node.await_physical(result).await.unwrap();
+            let spawn_timestamp = node.wait(1 * MS).await;
+            let external_task = node.spawn(async {
+                std::thread::sleep(Duration::from_millis(5));
+                std::thread::current().id()
+            });
+            let worker_thread_id = external_task.await;
             out.set(Some((
-                value,
+                spawn_timestamp,
+                worker_thread_id,
                 task_scheduler.now(),
                 task_scheduler.is_physical(),
             )));
         });
-        let (value, at, physical) = seen.get().unwrap();
-        assert_eq!((value, physical), (7, true));
-        assert!(at > 1 * MS, "{at}");
+        let (spawn_timestamp, worker_thread_id, output_timestamp, is_physical) =
+            seen.get().unwrap();
+        assert_ne!(worker_thread_id, std::thread::current().id());
+        assert_eq!((spawn_timestamp, is_physical), (1 * MS, true));
+        assert!(output_timestamp > spawn_timestamp);
+        // An unfinished external future does not lower the logical ENT.
         assert_eq!(
             *sink.sent.borrow(),
-            vec![(1 * MS, Time::FOREVER, false), (at, Time::FOREVER, true)]
+            vec![
+                (1 * MS, Time::FOREVER, false),
+                (output_timestamp, Time::FOREVER, true)
+            ]
         );
+    }
+
+    #[test]
+    fn an_external_output_that_came_before_its_task_awaited_it_is_taken_physically() {
+        let (_runtime, scheduler, sink) = node_rig();
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        let seen = Rc::new(Cell::new(None));
+        let (out, task_scheduler) = (seen.clone(), scheduler.clone());
+        scheduler.run_user(async move {
+            let (return_sender, return_receiver) = std::sync::mpsc::channel();
+            let external_task = node.spawn(async move {
+                return_sender.send(()).unwrap();
+                7
+            });
+            // The worker thread sends the output right after the future returns.
+            return_receiver.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            node.wait(1 * MS).await;
+            let output = external_task.await;
+            out.set(Some((
+                output,
+                task_scheduler.now(),
+                task_scheduler.is_physical(),
+            )));
+        });
+        let (output, output_timestamp, is_physical) = seen.get().unwrap();
+        assert_eq!((output, is_physical), (7, true));
+        assert!(output_timestamp > 1 * MS, "{output_timestamp}");
+        assert_eq!(
+            *sink.sent.borrow(),
+            vec![
+                (1 * MS, Time::FOREVER, false),
+                (output_timestamp, Time::FOREVER, true)
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "broken")]
+    fn a_panic_of_an_external_future_fails_the_node() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        scheduler.run_user(async move { node.spawn(async { panic!("broken") }).await });
+    }
+
+    #[test]
+    #[should_panic(expected = "broken")]
+    fn a_panic_of_an_external_future_that_no_task_awaits_fails_the_node() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        scheduler.run_user(async move {
+            drop(node.spawn(async { panic!("broken") }));
+            // The node keeps running for long enough to receive the panic.
+            node.spawn(async { std::thread::sleep(Duration::from_millis(50)) })
+                .await;
+        });
+    }
+
+    #[test]
+    fn an_external_future_keeps_running_when_its_external_task_is_dropped() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        let node = Node { scheduler };
+        let (run_sender, run_receiver) = std::sync::mpsc::channel();
+        drop(node.spawn(async move { run_sender.send(()).unwrap() }));
+        run_receiver.recv().unwrap();
+    }
+
+    #[test]
+    fn a_scheduled_output_is_given_at_its_timestamp_however_long_its_future_takes() {
+        let (_runtime, scheduler, sink) = node_rig();
+        let node = Rc::new(Node {
+            scheduler: scheduler.clone(),
+        });
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        let (out, ticking_node) = (seen.clone(), node.clone());
+        scheduler.spawn(async move {
+            for _ in 0..3 {
+                let tick_timestamp = ticking_node.wait(4 * MS).await;
+                out.borrow_mut().push(("tick", tick_timestamp, false));
+                if tick_timestamp == 8 * MS {
+                    release_sender.send(()).unwrap();
+                }
+            }
+        });
+        let out = seen.clone();
+        scheduler.run_user(async move {
+            node.wait(1 * MS).await;
+            // The future returns only after the tick at 8ms, which the node runs meanwhile.
+            let external_task = node.spawn_logical(
+                async move {
+                    release_receiver.recv().unwrap();
+                    std::thread::sleep(Duration::from_millis(5));
+                    7
+                },
+                9 * MS,
+            );
+            assert_eq!(external_task.await, 7);
+            out.borrow_mut()
+                .push(("output", node.now(), node.is_physical()));
+        });
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                ("tick", 4 * MS, false),
+                ("tick", 8 * MS, false),
+                ("output", 10 * MS, false),
+                ("tick", 12 * MS, false),
+            ]
+        );
+        // The node promises the output's timestamp until it reaches it.
+        assert_eq!(
+            *sink.sent.borrow(),
+            vec![
+                (1 * MS, 4 * MS, false),
+                (4 * MS, 8 * MS, false),
+                (8 * MS, 10 * MS, false),
+                (10 * MS, 12 * MS, false),
+                (12 * MS, Time::FOREVER, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_scheduled_output_awaited_after_its_timestamp_is_given_at_once() {
+        let (_runtime, scheduler, sink) = node_rig();
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        let seen = Rc::new(Cell::new(None));
+        let out = seen.clone();
+        scheduler.run_user(async move {
+            let external_task = node.spawn_logical(async { 7 }, 2 * MS);
+            node.wait(5 * MS).await;
+            out.set(Some((external_task.await, node.now(), node.is_physical())));
+        });
+        assert_eq!(seen.get(), Some((7, 5 * MS, false)));
+        // The output's timestamp is an event of the node, though no task runs at it.
+        assert_eq!(
+            *sink.sent.borrow(),
+            vec![(2 * MS, 5 * MS, false), (5 * MS, Time::FOREVER, false)]
+        );
+    }
+
+    #[test]
+    fn a_scheduled_output_of_a_future_spawned_at_a_physical_timestamp_is_physical() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        let node = Node { scheduler };
+        let seen = Rc::new(Cell::new(None));
+        let out = seen.clone();
+        node.scheduler.clone().run_user(async move {
+            node.spawn(async {}).await;
+            let spawn_timestamp = node.now();
+            node.spawn_logical(async {}, 1 * MS).await;
+            out.set(Some((node.now() - spawn_timestamp, node.is_physical())));
+        });
+        assert_eq!(seen.get(), Some((1 * MS, true)));
+    }
+
+    #[test]
+    fn a_dropped_external_task_does_not_keep_the_node_before_its_scheduled_timestamp() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        let node = Node { scheduler };
+        let seen = Rc::new(Cell::new(None));
+        let out = seen.clone();
+        // The future does not finish, because the test keeps the sender and sends nothing.
+        let (_kept_sender, unfinished_future) = oneshot::channel::<()>();
+        node.scheduler.clone().run_user(async move {
+            drop(node.spawn_logical(unfinished_future, 1 * MS));
+            out.set(Some(node.wait(5 * MS).await));
+        });
+        assert_eq!(seen.get(), Some(5 * MS));
+    }
+
+    #[test]
+    #[should_panic(expected = "an external future is pending and nothing can wake it")]
+    fn an_external_future_that_nothing_can_wake_fails_the_node() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        let node = Node { scheduler };
+        node.scheduler
+            .clone()
+            .run_user(async move { node.spawn(std::future::pending::<()>()).await });
+    }
+
+    #[test]
+    fn a_shutdown_after_the_timestamp_of_a_scheduled_output_waits_for_the_output() {
+        let (_runtime, scheduler, sink) = node_rig();
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        scheduler.shut_down_at(5 * MS);
+        let seen = Rc::new(Cell::new(None));
+        let out = seen.clone();
+        // The second future does not finish, because the test keeps the sender and sends nothing.
+        let (_kept_sender, unfinished_future) = oneshot::channel::<()>();
+        scheduler.run_user(async move {
+            let external_task = node.spawn_logical(
+                async {
+                    std::thread::sleep(Duration::from_millis(5));
+                    7
+                },
+                2 * MS,
+            );
+            out.set(Some((external_task.await, node.now())));
+            // The output of this future is for a timestamp after the shutdown, so no task gets it.
+            let _ = node.spawn_logical(unfinished_future, 9 * MS).await;
+            unreachable!("a task ran after the shutdown timestamp");
+        });
+        assert_eq!(seen.get(), Some((7, 2 * MS)));
+        assert_eq!(
+            *sink.sent.borrow(),
+            vec![(2 * MS, 11 * MS, false), (5 * MS, Time::FOREVER, false)]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "spawn_logical needs a positive delay")]
+    fn spawn_logical_refuses_a_delay_of_zero() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        Node { scheduler }.spawn_logical(async {}, Time::ZERO);
     }
 
     #[test]
@@ -579,7 +813,7 @@ mod tests {
         let (out, parent) = (seen.clone(), node.clone());
         scheduler.run_user(async move {
             let child = parent.clone();
-            parent.spawn(async move { out.set(Some(child.wait(2 * MS).await)) });
+            parent.spawn_internal(async move { out.set(Some(child.wait(2 * MS).await)) });
             parent.wait(1 * MS).await;
         });
         assert_eq!(seen.get(), Some(2 * MS));

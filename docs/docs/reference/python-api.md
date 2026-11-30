@@ -75,13 +75,17 @@ These functions are called from a task or a reaction of a running node.
 | `await raio.select(a, b)`, `await raio.select(x=a, y=b)` | Waits for the first to finish and drops the others. With names, returns a dict of the one that finished. |
 | `await raio.gather(a, b)` | Awaits everything concurrently and returns the results in order. |
 | `await raio.timeout(duration, awaitable)` | Awaits something, or raises `TimeoutError` once the logical duration has passed. |
-| `raio.spawn(coroutine)` | Starts a coroutine as another task of the node. Returns a `Task`; `task.done()` tells whether it has finished. |
+| `raio.spawn(coroutine)` | Starts a coroutine on a worker thread, where an asyncio event loop runs it in parallel with the node. Returns a `Task`; awaiting it gives the result at a physical timestamp, and `task.done()` tells whether it has finished. |
+| `raio.spawn(coroutine, logical=d)` | The same, with the result at the logical timestamp `d` after the call, however long the coroutine takes. The node stays before that timestamp until it has the result. |
+| `raio.spawn_internal(coroutine)` | Starts a coroutine as another task of the node, on the node's thread. Returns a `Task`. |
 | `raio.request_shutdown()` | Asks every node to shut down a microstep after the latest of their current timestamps. |
 | `raio.request_shutdown_after(delay)` | The same, `delay` later. |
 
 :::note
 
-Tasks do not run on an asyncio event loop. `asyncio.sleep` and libraries built on asyncio do not work inside a task.
+Tasks do not run on an asyncio event loop. `asyncio.sleep` and libraries built on asyncio do not work inside a task; `raio.spawn` runs them on a worker thread. A coroutine on a worker thread cannot use the ports of the node or the functions of this section.
+
+An error in a spawned coroutine is raised in the tasks that await its `Task`, and fails the node if none does.
 
 :::
 

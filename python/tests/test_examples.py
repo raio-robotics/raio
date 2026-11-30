@@ -7,7 +7,8 @@ import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 NAMES = ["action", "hello", "join", "mixed", "physical", "ping_pong", "reaction"]
-NAMES += ["same_timestamp", "select_first", "serializer", "shutdown", "sync"]
+NAMES += ["same_timestamp", "select_first", "serializer", "shutdown", "spawn"]
+NAMES += ["spawn_logical", "sync"]
 
 
 def run_example(name):
@@ -101,6 +102,26 @@ def test_shutdown(finished):
         "sink got 3 at 4ms",
         "sink shut down at (4ms, 1)",
         "ticker shut down at (4ms, 1)",
+    ]
+
+
+def test_spawn(finished):
+    # The ticks keep their logical timestamps while a worker thread runs the coroutine.
+    assert printed(finished, "spawn") == [
+        "tick at 10ms",
+        "tick at 20ms",
+        "tick at 30ms",
+        "got 42 (physical: True)",
+    ]
+
+
+def test_spawn_logical(finished):
+    # The result has the same logical timestamp on every run.
+    assert printed(finished, "spawn_logical") == [
+        "tick at 10ms",
+        "tick at 20ms",
+        "got 42 at 25ms (physical: False)",
+        "tick at 30ms",
     ]
 
 

@@ -1,7 +1,7 @@
 //! The node that runs on this thread, and what its tasks ask of it: the clock and shutdown.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -11,6 +11,7 @@ use raio::time::Time;
 use crate::awaitable::Awaitable;
 use crate::ports::{Port, Source};
 use crate::serializer::PyValue;
+use crate::task::TaskEnding;
 use crate::time::PyTime;
 
 /// The node that runs on this thread: its clock, its ports, the error that stopped it, and the
@@ -19,6 +20,9 @@ pub(crate) struct RunningNode {
     pub(crate) node: Node,
     pub(crate) ports: Vec<Port>,
     pub(crate) failure: RefCell<Option<PyErr>>,
+    /// The tasks that ended with an error. The error fails the node if no task has awaited it by
+    /// the time the node ends.
+    pub(crate) failed_tasks: RefCell<Vec<Weak<TaskEnding>>>,
     /// Returns the coroutines of the node's tasks; taken when the node starts.
     pub(crate) start: RefCell<Option<Py<PyAny>>>,
     pub(crate) shutdown: Py<PyAny>,
@@ -36,7 +40,7 @@ thread_local! {
 pub(crate) fn running() -> PyResult<Rc<RunningNode>> {
     RUNNING
         .with_borrow(|running| running.clone())
-        .ok_or_else(|| PyRuntimeError::new_err("no raio node is running in this process"))
+        .ok_or_else(|| PyRuntimeError::new_err("no raio node is running on this thread"))
 }
 
 impl RunningNode {
@@ -63,7 +67,11 @@ impl RunningNode {
 
     /// Keep the first error and stop the node at once.
     pub(crate) fn fail(&self, error: PyErr) {
-        self.failure.borrow_mut().get_or_insert(error);
+        // The borrow ends before a later error is dropped: its drop can release a `Task`, whose
+        // own error then calls `fail` again.
+        if self.failure.borrow().is_none() {
+            *self.failure.borrow_mut() = Some(error);
+        }
         self.node.abort();
     }
 }

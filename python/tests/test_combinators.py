@@ -1,3 +1,6 @@
+import asyncio
+import threading
+
 import pytest
 import raio
 from raio import MS, S, InputPort, Node, task
@@ -125,11 +128,11 @@ class Spawner(Node):
 
     @task
     async def main(self):
-        doubled = raio.spawn(self.double())
+        doubled = raio.spawn_internal(self.double())
         print("spawned", doubled.done(), raio.now())
         print("joined", await doubled, doubled.done(), raio.now())
         print("again", await doubled)
-        raio.spawn(self.late())
+        raio.spawn_internal(self.late())
 
     async def double(self):
         return 2 * (await self.a + 1)
@@ -152,7 +155,7 @@ def test_an_error_in_a_spawned_task_fails_the_app(capfd):
     class Faulty(Node):
         @task
         async def main(self):
-            await raio.spawn(self.fail())
+            await raio.spawn_internal(self.fail())
             print("never printed")
 
         async def fail(self):
@@ -172,3 +175,131 @@ def test_a_combinator_takes_awaitables():
         raio.select(1)
     with pytest.raises(ValueError, match="select needs at least one awaitable"):
         raio.select()
+
+
+class Threaded(Node):
+    @task
+    async def main(self):
+        started = await raio.wait(1 * MS)
+        thread = await raio.spawn(self.sleep())
+        print(thread != threading.get_ident(), raio.is_physical(), raio.now() > started)
+
+    @task
+    async def tick(self):
+        for _ in range(3):
+            print("tick", await raio.wait(10 * MS))
+
+    async def sleep(self):
+        await asyncio.sleep(0.2)
+        return threading.get_ident()
+
+
+def test_spawn_runs_a_coroutine_on_a_worker_thread_and_gives_its_result_physically(capfd):
+    raio.run(Threaded())
+    # The ticks keep their logical timestamps while the worker thread runs the coroutine.
+    assert capfd.readouterr().out.splitlines() == [
+        "tick 10ms",
+        "tick 20ms",
+        "tick 30ms",
+        "True True True",
+    ]
+
+
+class Logical(Node):
+    @task
+    async def main(self):
+        started = await raio.wait(1 * MS)
+        result = await raio.spawn(self.sleep(), logical=14 * MS)
+        late = raio.physical_now() - started >= 100 * MS
+        print(result, raio.now(), raio.is_physical(), late)
+        try:
+            await raio.spawn(self.fail(), logical=2 * MS)
+        except ValueError as error:
+            print("raised", error, raio.now())
+        unused = self.sleep()
+        try:
+            raio.spawn(unused, logical=0 * MS)
+        except ValueError as error:
+            print(error)
+        unused.close()
+
+    @task
+    async def tick(self):
+        for _ in range(3):
+            print("tick", await raio.wait(10 * MS), raio.physical_now() < 100 * MS)
+
+    async def sleep(self):
+        await asyncio.sleep(0.1)
+        return "slept"
+
+    async def fail(self):
+        raise ValueError("broken")
+
+
+def test_spawn_with_logical_gives_the_result_at_a_logical_timestamp_however_long_it_takes(capfd):
+    raio.run(Logical())
+    # The node runs the tick before the result's timestamp on time, and waits for the result.
+    assert capfd.readouterr().out.splitlines() == [
+        "tick 10ms True",
+        "slept 15ms False True",
+        "raised broken 17ms",
+        "spawn needs a positive Time for logical, such as 20 * MS",
+        "tick 20ms False",
+        "tick 30ms False",
+    ]
+
+
+class Catcher(Node):
+    @task
+    async def main(self):
+        for spawn in (raio.spawn, raio.spawn_internal):
+            failing = spawn(self.fail())
+            await raio.wait(1 * MS)
+            for _ in range(2):
+                try:
+                    await failing
+                except ValueError as error:
+                    print(spawn.__name__, "raised", error)
+
+    async def fail(self):
+        raise ValueError("broken")
+
+
+def test_an_error_in_a_spawned_task_is_raised_in_each_task_that_awaits_it(capfd):
+    raio.run(Catcher())
+    lines = ["spawn raised broken"] * 2 + ["spawn_internal raised broken"] * 2
+    assert capfd.readouterr().out.splitlines() == lines
+
+
+def test_an_error_in_a_spawned_task_that_no_task_can_await_fails_the_app(capfd):
+    class Faulty(Node):
+        @task
+        async def main(self):
+            raio.spawn(self.fail())
+            await raio.wait(1 * S)
+            print("never printed")
+
+        async def fail(self):
+            raise ValueError("broken")
+
+    with pytest.raises(RuntimeError, match=r"node 1 \(Faulty\) exited with status 1"):
+        raio.run(Faulty())
+    captured = capfd.readouterr()
+    assert "ValueError: broken" in captured.err and "never printed" not in captured.out
+
+
+def test_an_error_that_no_task_awaited_before_the_node_ended_fails_the_app(capfd):
+    class Faulty(Node):
+        @task
+        async def main(self):
+            self.failing = raio.spawn(self.fail())
+            await raio.wait(1 * MS)
+            print("main ended")
+
+        async def fail(self):
+            raise ValueError("broken")
+
+    with pytest.raises(RuntimeError, match=r"node 1 \(Faulty\) exited with status 1"):
+        raio.run(Faulty())
+    captured = capfd.readouterr()
+    assert "ValueError: broken" in captured.err and "main ended" in captured.out
