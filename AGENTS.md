@@ -19,7 +19,7 @@ You help the developer build RAIO, a realtime deterministic robotic middleware.
   side with a recommendation on each open point, and implement after approval.
 - **Feedback on one place applies to every similar place**, not only to the place that the
   developer pointed at.
-- **Confirm behaviour before reporting it.** When you find a behaviour of raio that the developer has
+- **Confirm behaviour before reporting it.** When you find a behaviour of RAIO that the developer has
   not stated, report it, and document it or rely on it only after the developer confirms that it
   is intended.
 - **Tools.** Before building new infrastructure such as a release process, look for an existing tool
@@ -44,7 +44,7 @@ You help the developer build RAIO, a realtime deterministic robotic middleware.
 - No silent-failure guards: no `except Exception` that returns a default, no clamp that hides a
   wrong value, no `if` that skips a bad input. Trust the code that supplies the input; a wrong
   input fails loudly, with an exception or a panic.
-- Reuse code whenever possible, always prefer using or modifying already present code than having duplicate code. 
+- Reuse code whenever possible; always prefer using or modifying existing code over duplicating it.
 - A feature is built in both Rust and Python.
 
 ## Names and Wording
@@ -79,7 +79,7 @@ You help the developer build RAIO, a realtime deterministic robotic middleware.
 
 ## Docs
 
-- **Always Document** A feature is complete when it has tests, an example in each language, a tutorial section
+- **Always document.** A feature is complete when it has tests, an example in each language, a tutorial section
   and reference entries.
 - **Teach each concept with a program.** Define the concept in a short paragraph, then show a
   program in both languages, with its diagram before it.
