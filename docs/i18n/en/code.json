@@ -1,0 +1,14 @@
+{
+  "theme.docs.versions.unreleasedVersionLabel": {
+    "message": "This is the documentation for {siteTitle} {versionLabel} version currently under development.",
+    "description": "The first line of the notice on a page of the newest commit's version"
+  },
+  "theme.docs.versions.latestVersionSuggestionLabel": {
+    "message": "For stable documentation, see the {latestVersionLink} ({versionLabel}).",
+    "description": "The second line of the notice on a page of any version but the newest release"
+  },
+  "theme.docs.versions.latestVersionLinkLabel": {
+    "message": "latest released version",
+    "description": "The text of the link in the second line of the notice"
+  }
+}

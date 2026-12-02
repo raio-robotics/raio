@@ -59,8 +59,10 @@ pip install pre-commit
 pre-commit install
 ```
 
-The hooks then run `cargo fmt` and check the commit message on every commit, and run the Rust and
-Python tests on every push. `pre-commit run --all-files` runs the commit hooks by hand.
+The hooks then run `cargo fmt`, format the changed files of the website with Prettier and check the
+commit message on every commit, and run the Rust and Python tests on every push. The Prettier hook
+needs the packages of the website: run `yarn` in `docs` once. `pre-commit run --all-files` runs the
+commit hooks by hand.
 
 ## Commits and pull requests
 
