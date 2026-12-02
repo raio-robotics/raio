@@ -42,7 +42,7 @@ If you are using GitHub pages for hosting, this command is a convenient way to b
 
 ## Versions
 
-The documentation has one version for each release, and one for the newest commit.
+The documentation has one version for the newest release of each minor version, and one for the newest commit. Release 0.2.1 takes the place of release 0.2.0.
 
 | Version                                       | Source                   | Address            |
 | --------------------------------------------- | ------------------------ | ------------------ |
@@ -63,7 +63,8 @@ The notice at the top of a page of a version that is not the newest release has 
 
 ### The version of a release
 
-The release workflow adds `versions/<release>` to the pull request of the release, and renews it at each commit to `main` until the release. A release needs no other step.
+The release workflow adds `versions/<release>` to the pull request of the release, and renews it at each commit to `main` until the release. It also removes the folders of the other releases of the same minor version. A release needs no
+other step.
 
 To add the version of a release by hand:
 
@@ -72,6 +73,8 @@ mkdir versions/0.3.0
 cp -r docs versions/0.3.0/docs
 cp sidebars.ts versions/0.3.0/sidebars.ts
 ```
+
+Remove the folder of an earlier release of the same minor version. The site leaves it out in any case.
 
 ### Change the documentation
 

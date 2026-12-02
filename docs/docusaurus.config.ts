@@ -29,13 +29,16 @@ function unreleasedVersion(): string {
 /**
  * The releases that have documentation, the newest first. A release has a copy of the
  * documentation in `versions/<release>`: the `docs` folder and `sidebars.ts` as they were at the
- * release.
+ * release. Only the newest release of each minor version is one of them: with 0.2.0 and 0.2.1,
+ * the site has 0.2.1.
  */
 const releasesFolder = path.join(__dirname, "versions");
+const minorVersion = (release: string) => release.split(".").slice(0, 2).join(".");
 const releases = (fs.existsSync(releasesFolder) ? fs.readdirSync(releasesFolder, { withFileTypes: true }) : [])
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name)
-  .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+  .filter((release, index, all) => index === all.findIndex((other) => minorVersion(other) === minorVersion(release)));
 
 /**
  * Makes Docusaurus read the releases from the `versions` folder. It looks for them in

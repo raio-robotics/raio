@@ -55,7 +55,11 @@ jobs:
           rm -rf "docs/versions/$VERSION"
           mkdir -p "docs/versions/$VERSION"
           git archive "$GITHUB_SHA" docs/docs docs/sidebars.ts | tar --extract --strip-components=1 --directory "docs/versions/$VERSION"
-          git add "docs/versions/$VERSION"
+          # The release takes the place of the other releases of its minor version: 0.2.1 of 0.2.0.
+          for OTHER in "docs/versions/${VERSION%.*}".*; do
+            if [ "$OTHER" != "docs/versions/$VERSION" ]; then rm -rf "$OTHER"; fi
+          done
+          git add --all docs/versions
           if git diff --cached --quiet; then
             echo "The pull request has the documentation of $VERSION already"
             exit 0
