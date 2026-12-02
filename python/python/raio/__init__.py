@@ -30,6 +30,7 @@ from ._rs.core import (
     request_shutdown_after,
     select,
     spawn,
+    spawn_internal,
     wait,
 )
 
@@ -38,5 +39,6 @@ __all__ = [
     "Task", "Time",
     "NS", "US", "MS", "S", "SECOND", "MINUTE", "HOUR",
     "connect", "diagram", "gather", "is_physical", "now", "physical_now", "reaction",
-    "request_shutdown", "request_shutdown_after", "run", "select", "spawn", "task", "timeout", "wait",
+    "request_shutdown", "request_shutdown_after", "run", "select", "spawn", "spawn_internal", "task",
+    "timeout", "wait",
 ]  # fmt: skip

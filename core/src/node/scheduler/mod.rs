@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use super::ExecutionMode;
 use super::alarms::Alarms;
+use super::external::ScheduledOutputs;
 use super::foreign::ForeignSource;
 use crate::runtime::{Runtime, TaskId};
 use crate::time::Time;
@@ -35,6 +36,7 @@ pub struct NodeScheduler {
     physical: Cell<bool>,
     foreign: Rc<ForeignSource>,
     pub(super) alarms: Rc<Alarms>,
+    pub(super) scheduled_outputs: Rc<ScheduledOutputs>,
     pub(crate) execution_mode: Cell<ExecutionMode>,
     /// Outputs close after all user tasks finish.
     user_tasks: RefCell<Vec<TaskId>>,
@@ -51,16 +53,22 @@ impl NodeScheduler {
     pub fn new(runtime: Rc<Runtime>) -> Self {
         let foreign = Rc::new(ForeignSource::new());
         let alarms = Rc::new(Alarms::new());
+        let scheduled_outputs = Rc::new(ScheduledOutputs::default());
         Self {
             runtime,
             now: Cell::new(Time::ZERO),
             start_time: Cell::new(Instant::now()),
-            event_sources: RefCell::new(vec![foreign.clone(), alarms.clone()]),
+            event_sources: RefCell::new(vec![
+                foreign.clone(),
+                alarms.clone(),
+                scheduled_outputs.clone(),
+            ]),
             event_sinks: RefCell::new(Vec::new()),
             timestamp_complete: Cell::new(true),
             physical: Cell::new(false),
             foreign,
             alarms,
+            scheduled_outputs,
             execution_mode: Cell::new(ExecutionMode::default()),
             user_tasks: RefCell::new(Vec::new()),
             aborted: Cell::new(false),

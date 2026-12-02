@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use crate::coordinator::{Connection, Graph, Link};
 use crate::diagram::Diagram;
-pub use crate::node::{ExecutionMode, Node};
+pub use crate::node::{ExecutionMode, ExternalTask, Node};
 use crate::serializer::Serializer;
 use crate::time::Time;
 use crate::transport::{AnyTransport, Transport};

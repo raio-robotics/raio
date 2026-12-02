@@ -171,6 +171,30 @@ fn foreign() {
 }
 
 #[test]
+fn spawn_on_a_worker_thread() {
+    // The ticks keep their logical timestamps while a worker thread runs the future.
+    assert_eq!(
+        run_example("spawn"),
+        "tick at 10ms\n\
+         tick at 20ms\n\
+         tick at 30ms\n\
+         got 42 (physical: true)\n"
+    );
+}
+
+#[test]
+fn spawn_logical_on_a_worker_thread() {
+    // The output has the same logical timestamp on every run.
+    assert_eq!(
+        run_example("spawn_logical"),
+        "tick at 10ms\n\
+         tick at 20ms\n\
+         got 42 at 25ms (physical: false)\n\
+         tick at 30ms\n"
+    );
+}
+
+#[test]
 fn fanout() {
     let stdout = run_example("fanout");
     let mut lines: Vec<_> = stdout.lines().collect();
