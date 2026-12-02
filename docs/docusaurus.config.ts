@@ -9,10 +9,6 @@ import path from "node:path";
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
-/**
- * The version of the documentation in the `docs` folder, which is newer than every release: the
- * version in Cargo.toml and the commit the site is built from, as `raio::VERSION` writes them.
- */
 function unreleasedVersion(): string {
   const manifest = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8");
   const version = /^version = "([^"]+)"/m.exec(manifest)?.[1];
@@ -22,52 +18,29 @@ function unreleasedVersion(): string {
     const commit = execFileSync("git", describe, { cwd: __dirname, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     return `${version}+${commit.trim()}`;
   } catch {
-    return version; // The site is not built from a git checkout.
+    return version;
   }
 }
 
-/**
- * The releases that have documentation, the newest first. A release has a copy of the
- * documentation in `versions/<release>`: the `docs` folder and `sidebars.ts` as they were at the
- * release. Only the newest release of each minor version is one of them: with 0.2.0 and 0.2.1,
- * the site has 0.2.1.
- */
-const releasesFolder = path.join(__dirname, "versions");
-const minorVersion = (release: string) => release.split(".").slice(0, 2).join(".");
-const releases = (fs.existsSync(releasesFolder) ? fs.readdirSync(releasesFolder, { withFileTypes: true }) : [])
-  .filter((entry) => entry.isDirectory())
-  .map((entry) => entry.name)
-  .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-  .filter((release, index, all) => index === all.findIndex((other) => minorVersion(other) === minorVersion(release)));
-
-/**
- * Makes Docusaurus read the releases from the `versions` folder. It looks for them in
- * `versioned_docs`, `versioned_sidebars` and `versions.json` and has no option for another place,
- * so this replaces the two functions of its documentation plugin that say where the versions are.
- *
- * The two functions are not part of what Docusaurus promises to keep. If an upgrade changes them,
- * the build stops with an error: here, or because `lastVersion` below names a release that
- * Docusaurus did not find.
- */
-function readReleasesFromTheVersionsFolder(): void {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const files = require("@docusaurus/plugin-content-docs/lib/versions/files.js");
-  const { readVersionNames, getVersionMetadataPaths } = files;
-  if (typeof readVersionNames !== "function" || typeof getVersionMetadataPaths !== "function") {
-    throw new Error("Docusaurus changed the functions that docusaurus.config.ts replaces to read the versions folder.");
-  }
-  // The documentation is the plugin with the id "default", and "current" is its `docs` folder.
-  files.readVersionNames = async (siteDir: string, options: { id: string }) => {
-    return options.id === "default" ? ["current", ...releases] : readVersionNames(siteDir, options);
-  };
-  files.getVersionMetadataPaths = async (version: { versionName: string; options: { id: string } }) => {
-    if (version.options.id !== "default" || version.versionName === "current") return getVersionMetadataPaths(version);
-    const release = path.join(releasesFolder, version.versionName);
-    return { contentPath: path.join(release, "docs"), contentPathLocalized: undefined, sidebarFilePath: path.join(release, "sidebars.ts") };
+function imagesAreInTheDocumentation() {
+  type Node = { type: string; url?: string; children?: Node[] };
+  return (tree: Node, file: { path: string }) => {
+    const [first, second] = path.relative(__dirname, file.path).split(path.sep);
+    const folder = path.join(__dirname, first === "versioned_docs" ? path.join(first, second) : first);
+    const check = (node: Node) => {
+      const image = node.type === "image" ? node.url : undefined;
+      if (image && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(image)) {
+        const target = path.resolve(path.dirname(file.path), decodeURIComponent(image));
+        if (image.startsWith("@site/") || image.startsWith("/") || !target.startsWith(folder + path.sep)) {
+          const page = path.relative(__dirname, file.path);
+          throw new Error(`${page} shows the image ${image}, which is not in ${path.relative(__dirname, folder)}. Put the image next to the page, so that every release keeps its own copy.`);
+        }
+      }
+      node.children?.forEach(check);
+    };
+    check(tree);
   };
 }
-
-readReleasesFromTheVersionsFolder();
 
 const config: Config = {
   stylesheets: [
@@ -126,12 +99,10 @@ const config: Config = {
       "classic",
       {
         docs: {
+          beforeDefaultRemarkPlugins: [imagesAreInTheDocumentation],
           remarkPlugins: [remarkMath],
           rehypePlugins: [rehypeKatex],
           sidebarPath: "./sidebars.ts",
-          // The newest release is the version a reader gets first. The `docs` folder is the
-          // version after the releases, at /docs/next.
-          lastVersion: releases[0],
           versions: {
             current: { label: unreleasedVersion() },
           },
@@ -200,7 +171,6 @@ const config: Config = {
           dropdownActiveClassDisabled: true,
         },
         {
-          // The GitHub logo, drawn by `.header-github-link` in src/css/custom.css.
           href: "https://github.com/raio-robotics/raio",
           position: "right",
           className: "header-github-link",

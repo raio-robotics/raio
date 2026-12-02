@@ -39,7 +39,7 @@ Those two rows reflect slightly different ways of running the test. The first co
 
 One quirk worth calling out: in [NVIDIA’s release report](https://github.com/NVIDIA-ISAAC-ROS/isaac_ros_benchmark/blob/release-5.1/results/isaac_ros_apriltag_node-agx_orin.json), NVIDIA lists **191.0 output fps at a 193.0 fps input** on a Jetson AGX Orin. That lands right inside Raio’s 193 fps range on our board (**188.8 to 193.4 output fps** across the six bursts). On our Jetson Orin, however, NVIDIA’s unmodified throughput search reported 137.4 fps—and we still haven’t pinned down why our local Isaac ROS runs trail NVIDIA’s published numbers.
 
-![Percentage of detections and transform batches delivered within the measurement window at five requested frame rates](../../../benchmark/isaac_apriltag/results/orin-51-delivery.png)
+![Percentage of detections and transform batches delivered within the measurement window at five requested frame rates](img/orin-51-delivery.png)
 
 Pushing the target rate up to 240 fps shows how many results each pipeline delivers at the higher input rate. At 240 fps, **90.7%** of Raio’s outputs made it inside the 0.5 s measurement window versus **44.2%** for the paired Isaac ROS run, and the rest of Raio’s outputs still finished arriving afterward. Everything here measures buffered replay in five-second bursts; if you want to check the numbers yourself, you can read the [method and reproduction commands](https://github.com/raio-robotics/raio/tree/main/benchmark/isaac_apriltag) or inspect the [per-block measurements and NVIDIA benchmark reports](https://github.com/raio-robotics/raio/tree/main/benchmark/isaac_apriltag/results).
 

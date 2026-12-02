@@ -10,6 +10,12 @@ repos:
         types: [rust]
         pass_filenames: false
         stages: [pre-commit]
+      - id: prettier-docs
+        name: prettier (docs)
+        entry: docs/node_modules/.bin/prettier --write --ignore-path docs/.prettierignore
+        language: system
+        files: ^docs/.*\.(js|jsx|ts|tsx|md|mdx|json|css)$
+        stages: [pre-commit]
       - id: cargo-test
         name: cargo test
         entry: cargo test --all
