@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/raio-robotics/raio/compare/v0.2.0...v0.3.0) (2026-12-02)
+
+
+### Features
+
+* **benchmark:** compare native Raio and Isaac ROS AprilTag on NVIDIA OVX A40 and Jetson Orin ([#8](https://github.com/raio-robotics/raio/issues/8)) ([1fee88f](https://github.com/raio-robotics/raio/commit/1fee88fc250895def456bf51672bec6949a37636))
+
 ## [0.2.0](https://github.com/raio-robotics/raio/compare/v0.1.0...v0.2.0) (2026-11-23)
 
 
