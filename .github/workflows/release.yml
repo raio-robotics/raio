@@ -33,11 +33,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CHANGED: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}
         run: |
-          # The pull request that release-please changed just now, or else the one that is open.
-          BRANCH="${CHANGED:-$(gh pr list --state open --base "$GITHUB_REF_NAME" --label "autorelease: pending" --json headRefName --jq ".[0].headRefName // empty")}"
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          # The branch is the one that release-please keeps in this repository, and never a name
+          # that comes from a pull request. It is used only while it has one open pull request that
+          # is not from a fork, that GitHub Actions opened, and that release-please marked.
+          RELEASE_BRANCH="release-please--branches--$GITHUB_REF_NAME"
+          FOUND=$(gh pr list --state open --base "$GITHUB_REF_NAME" --head "$RELEASE_BRANCH" --json isCrossRepository,author,labels --jq '
+            map(select((.isCrossRepository | not) and .author.login == "app/github-actions" and any(.labels[]; .name == "autorelease: pending"))) | length')
+          if [ "$FOUND" = 1 ]; then
+            echo "branch=$RELEASE_BRANCH" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
         if: steps.pending.outputs.branch
         with:
@@ -51,6 +56,11 @@ jobs:
           # docs/versions/<release> is a copy of docs/docs and docs/sidebars.ts. The copy is of the
           # commit that started this run, so the release has the documentation of the newest commit.
           VERSION=$(jq --raw-output '."."' .github/.release-please-manifest.json)
+          # The version becomes the name of a folder, so it is three numbers and nothing else.
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version of the release is not three numbers: $VERSION"
+            exit 1
+          fi
           git fetch --depth=1 origin "$GITHUB_SHA"
           rm -rf "docs/versions/$VERSION"
           mkdir -p "docs/versions/$VERSION"
@@ -74,7 +84,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          BRANCH: ${{ steps.pending.outputs.branch }}
+          BRANCH: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName || steps.pending.outputs.branch }}
         run: |
           gh workflow run ci.yml --ref "$BRANCH"
           gh workflow run pr-title.yml --ref "$BRANCH"
