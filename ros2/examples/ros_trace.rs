@@ -2,8 +2,8 @@
 //! (benchmark/results/ros2-p0-*). Configured by the environment:
 //! `TRACE_TOPIC`, `TRACE_COUNT` and `TRACE_OUT`, a directory that must not exist yet.
 //! `TRACE_COPY=1` copies every message instead of borrowing ROS buffers, as P0 did.
-//! `TRACE_THREAD=1` takes messages on a thread of the input's own instead of in the middleware's
-//! callback, as P0 and P0.1 did.
+//! `TRACE_THREAD=1` takes messages on a thread of the input's own instead of on the node after
+//! the middleware's callback, as P0 and P0.1 did.
 //! `TRACE_DELAY_MS` blocks the node that long after each of the first 20 messages, so that
 //! queued messages hold every buffer and later ones must be copied.
 //!
@@ -15,11 +15,13 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use raio::app::{Action, App, Assignment, Builder, Ports, node};
+use raio::node::Node;
 use raio_ros2::{Options, RosInput, RosMessage, monotonic_ns};
 use sha2::{Digest, Sha256};
 
 #[derive(Ports)]
 struct Recorder {
+    node: Node,
     images: Action<RosMessage>,
 }
 
@@ -43,6 +45,7 @@ fn read_image(cdr: &[u8]) -> (i64, String, &[u8]) {
 impl Recorder {
     fn new(builder: &mut Builder) -> Self {
         Self {
+            node: builder.node(),
             images: builder.action(),
         }
     }
@@ -58,6 +61,7 @@ impl Recorder {
             ..Options::default()
         };
         let input = RosInput::start(
+            &self.node,
             &topic,
             "sensor_msgs/msg/Image",
             options,

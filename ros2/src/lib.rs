@@ -2,8 +2,8 @@
 //!
 //! A [`RosInput`] subscribes to a topic and sends each message to a raio
 //! [`Action`](raio::app::Action) as a physical event, with its serialized bytes. The middleware
-//! calls back from its own thread when a message arrives, and the input takes it there and sends
-//! it on, so a message wakes one sleeping thread, the node's, as it would in rclcpp. No Python
+//! calls back from its own thread when a message arrives, and a task of the input's own on the
+//! node takes it, so a message wakes one sleeping thread, the node's, as in rclcpp. No Python
 //! runs and the message never leaves the node's process. Any installed message type works: the
 //! type support is loaded by name, and the bytes are the ROS wire format (CDR).
 //!
@@ -13,13 +13,14 @@
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::ops::Deref;
-use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use raio::app::ActionHandle;
+use raio::node::Node;
 
 unsafe extern "C" {
     fn raio_ros_open(
@@ -41,6 +42,7 @@ unsafe extern "C" {
         size: usize,
     ) -> c_int;
     fn raio_ros_release(subscription: *mut c_void, slot: c_int);
+    fn raio_ros_interrupt(subscription: *mut c_void);
     fn raio_ros_close(subscription: *mut c_void);
     fn raio_ros_on_message(
         subscription: *mut c_void,
@@ -144,18 +146,18 @@ struct Handle {
     raw: *mut c_void,
     /// What the middleware's callback uses, if one is set. It lives as long as the subscription
     /// so that a call still running when the callback is cleared finds it.
-    callback: OnceLock<Box<Callback>>,
+    signal: OnceLock<Arc<Signal>>,
 }
 
-// SAFETY: One thread takes at a time (the `Subscription`'s owner, or the callback under its
-// lock); loans only release, which the shim makes atomic.
+// SAFETY: One thread takes at a time (the `Subscription`'s owner, the input's thread or its
+// task on the node); loans only release, which the shim makes atomic.
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
 
 impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: The handle came from raio_ros_open, and nothing uses it any more. Closing it
-        // ends the middleware's calls before `callback` is dropped.
+        // ends the middleware's calls before `signal` is dropped.
         unsafe { raio_ros_close(self.raw) }
     }
 }
@@ -196,7 +198,7 @@ impl Subscription {
         }
         Ok(Self(Arc::new(Handle {
             raw: handle,
-            callback: OnceLock::new(),
+            signal: OnceLock::new(),
         })))
     }
 
@@ -265,8 +267,8 @@ pub struct Options {
     pub qos: Qos,
     /// Lend ROS buffers to the node; false copies every message, as P0 did.
     pub loan: bool,
-    /// Take each message on the middleware's thread when it calls back; false takes on a thread
-    /// of the input's own, which the message must wake first, as P0 did. Middleware without the
+    /// Have the middleware call back and take on the node's thread; false takes on a thread of
+    /// the input's own, which the message must wake first, as P0 did. Middleware without the
     /// callback uses that thread either way.
     pub callback: bool,
 }
@@ -303,53 +305,64 @@ impl Delivery {
             sent_ns,
         });
     }
-}
 
-/// The state of a subscription that the middleware calls back.
-struct Callback {
-    subscription: Weak<Handle>,
-    /// Holds the delivery until the input stops, and the first error. Its lock also keeps a
-    /// single take at a time, should the middleware call from two threads.
-    state: Mutex<CallbackState>,
-}
-
-struct CallbackState {
-    delivery: Option<Delivery>,
-    error: Option<String>,
-}
-
-/// Called by the middleware, from its own thread, when messages arrive: take every message
-/// there is and send it to the node.
-unsafe extern "C" fn on_message(user_data: *const c_void, _count: usize) {
-    // SAFETY: `user_data` is the `Callback` owned by the subscription's handle, which outlives
-    // every call because closing the subscription ends them before the handle is dropped.
-    let callback = unsafe { &*(user_data as *const Callback) };
-    let mut state = callback.state.lock().unwrap_or_else(|e| e.into_inner());
-    // After the input stops, touch nothing: this call must not end up closing the subscription.
-    let Some(delivery) = &state.delivery else {
-        return;
-    };
-    let Some(subscription) = callback.subscription.upgrade() else {
-        return;
-    };
-    // A panic must not unwind into the middleware.
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
-        // SAFETY: The state lock makes this the only take; each message is sent, and a scratch
-        // slice copied, before the next take.
-        while let Some(taken) = unsafe { take(&subscription, Duration::ZERO) }? {
-            delivery.send(taken);
+    /// Take and send every message there is, without waiting.
+    ///
+    /// # Safety
+    ///
+    /// No other take of `subscription` may run at the same time.
+    unsafe fn drain(&self, subscription: &Arc<Handle>) -> Result<(), String> {
+        // SAFETY: The caller makes this the only take; each scratch slice is copied by `send`
+        // before the next take.
+        while let Some(taken) = unsafe { take(subscription, Duration::ZERO) }? {
+            self.send(taken);
         }
         Ok(())
-    }));
-    drop(subscription); // While the state is locked, `stop` still holds the handle.
-    let error = match result {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => error,
-        Err(_) => "sending a ROS message to the node panicked".to_string(),
-    };
-    // Stop delivering, so that the node sees its action close, and keep the first error.
-    state.delivery = None;
-    state.error.get_or_insert(error);
+    }
+}
+
+/// How the middleware's callback tells the input's task on the node that messages arrived.
+///
+/// The callback must not take: some middleware (rmw_zenoh) calls it while holding the lock that
+/// a take needs. So it only sets a flag and wakes the task, which takes on the node's thread.
+#[derive(Default)]
+struct Signal {
+    arrived: AtomicBool,
+    stopped: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+    error: Mutex<Option<String>>,
+}
+
+impl Signal {
+    fn wake(&self) {
+        if let Some(waker) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            waker.wake();
+        }
+    }
+
+    /// Wait until messages arrive (true) or the input stops (false).
+    async fn next(&self) -> bool {
+        std::future::poll_fn(|cx| {
+            if self.stopped.load(Ordering::Acquire) {
+                return Poll::Ready(false);
+            }
+            *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
+            match self.arrived.swap(false, Ordering::AcqRel) {
+                true => Poll::Ready(true),
+                false => Poll::Pending,
+            }
+        })
+        .await
+    }
+}
+
+/// Called by the middleware, from its own thread, when messages arrive.
+unsafe extern "C" fn on_message(user_data: *const c_void, _count: usize) {
+    // SAFETY: `user_data` is the `Signal` held by the subscription's handle, which outlives
+    // every call because closing the subscription ends them before the handle is dropped.
+    let signal = unsafe { &*(user_data as *const Signal) };
+    signal.arrived.store(true, Ordering::Release);
+    signal.wake();
 }
 
 /// A topic that feeds an action of a node until the input is dropped.
@@ -358,75 +371,79 @@ pub struct RosInput {
 }
 
 enum Taker {
-    /// The middleware calls back; this handle keeps the subscription open.
+    /// The middleware calls back and a task on the node takes.
     Callback(Arc<Handle>),
     Thread {
         stop: Arc<AtomicBool>,
+        /// Interrupts the thread's waiting take, so that stopping does not wait for it.
+        subscription: Arc<Handle>,
         thread: Option<JoinHandle<Result<(), String>>>,
     },
     Stopped,
 }
 
 impl RosInput {
-    /// Subscribe and send every message to `action`.
+    /// Subscribe and send every message to `action`, which belongs to `node`.
     ///
-    /// The subscription is opened before this returns, so an error surfaces here.
+    /// The middleware calls back when messages arrive, and a task of the input's own on `node`
+    /// takes them, so a message wakes only the node's thread. Middleware without the callback,
+    /// or `Options::callback` false, uses a thread of the input's own instead. The subscription
+    /// is opened before this returns, so an error surfaces here.
     pub fn start(
+        node: &Node,
         topic: &str,
         message_type: &str,
         options: Options,
         action: ActionHandle<RosMessage>,
     ) -> Result<Self, String> {
-        let node = format!("raio_{}", std::process::id());
-        let subscription = Subscription::open(&node, topic, message_type, options.qos)?;
+        let node_name = format!("raio_{}", std::process::id());
+        let subscription = Subscription::open(&node_name, topic, message_type, options.qos)?;
         let delivery = Delivery {
             action,
             loan: options.loan,
         };
-        let delivery = match options.callback {
-            true => match Self::call_back(&subscription, delivery)? {
-                None => {
-                    return Ok(Self {
-                        taker: Taker::Callback(subscription.0),
-                    });
+        if options.callback && Self::call_back(&subscription)? {
+            let (handle, signal) = (subscription.0.clone(), Self::signal(&subscription));
+            node.spawn(async move {
+                while signal.next().await {
+                    // SAFETY: This task is the subscription's only taker.
+                    if let Err(error) = unsafe { delivery.drain(&handle) } {
+                        // Stop, so that the node sees the action close, and keep the error.
+                        signal.error.lock().unwrap().get_or_insert(error);
+                        break;
+                    }
                 }
-                Some(delivery) => delivery, // Unsupported: take on a thread.
-            },
-            false => delivery,
-        };
+            });
+            return Ok(Self {
+                taker: Taker::Callback(subscription.0),
+            });
+        }
         Ok(Self {
             taker: Self::thread(subscription, delivery),
         })
     }
 
-    /// Have the middleware call back; give the delivery back if it cannot.
-    fn call_back(
-        subscription: &Subscription,
-        delivery: Delivery,
-    ) -> Result<Option<Delivery>, String> {
-        let handle = &subscription.0;
-        let callback = Box::new(Callback {
-            subscription: Arc::downgrade(handle),
-            state: Mutex::new(CallbackState {
-                delivery: Some(delivery),
-                error: None,
-            }),
-        });
-        let callback = handle.callback.get_or_init(|| callback);
+    fn signal(subscription: &Subscription) -> Arc<Signal> {
+        subscription.0.signal.get_or_init(Default::default).clone()
+    }
+
+    /// Have the middleware call back; false if it cannot.
+    fn call_back(subscription: &Subscription) -> Result<bool, String> {
+        let signal = Self::signal(subscription);
         let mut error = [0 as c_char; ERROR_SIZE];
-        // SAFETY: The subscription is open, and `callback` lives as long as it does.
+        // SAFETY: The subscription is open, and the handle holds `signal` as long as it is.
         let set = unsafe {
             raio_ros_on_message(
-                handle.raw,
+                subscription.0.raw,
                 Some(on_message),
-                &**callback as *const Callback as *const c_void,
+                Arc::as_ptr(&signal) as *const c_void,
                 error.as_mut_ptr(),
                 ERROR_SIZE,
             )
         };
         match set {
-            1 => Ok(None),
-            0 => Ok(callback.state.lock().unwrap().delivery.take()),
+            1 => Ok(true),
+            0 => Ok(false),
             _ => Err(error_text(&error)),
         }
     }
@@ -434,6 +451,7 @@ impl RosInput {
     fn thread(mut subscription: Subscription, delivery: Delivery) -> Taker {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let handle = subscription.0.clone();
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 if let Some(taken) = subscription.take(Duration::from_millis(100))? {
@@ -444,6 +462,7 @@ impl RosInput {
         });
         Taker::Thread {
             stop,
+            subscription: handle,
             thread: Some(thread),
         }
     }
@@ -462,8 +481,7 @@ impl RosInput {
         match std::mem::replace(&mut self.taker, Taker::Stopped) {
             Taker::Callback(handle) => {
                 let mut error = [0 as c_char; ERROR_SIZE];
-                // SAFETY: The subscription is open. Clearing cannot fail where setting worked,
-                // and a call still running finds the delivery gone below.
+                // SAFETY: The subscription is open. A call still running only wakes the task.
                 unsafe {
                     raio_ros_on_message(
                         handle.raw,
@@ -473,13 +491,25 @@ impl RosInput {
                         ERROR_SIZE,
                     )
                 };
-                let callback = handle.callback.get().expect("the callback was set");
-                let mut state = callback.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.delivery = None; // Dropping the action handle closes the action.
-                state.error.take().map_or(Ok(()), Err)
+                let signal = handle.signal.get().expect("the callback was set");
+                // The task ends, and drops the action handle, when the node next runs it.
+                signal.stopped.store(true, Ordering::Release);
+                signal.wake();
+                let error = signal
+                    .error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                error.map_or(Ok(()), Err)
             }
-            Taker::Thread { stop, mut thread } => {
+            Taker::Thread {
+                stop,
+                subscription,
+                mut thread,
+            } => {
                 stop.store(true, Ordering::Relaxed);
+                // SAFETY: The subscription is open; interrupting is safe from any thread.
+                unsafe { raio_ros_interrupt(subscription.raw) };
                 match thread.take() {
                     Some(thread) => thread
                         .join()

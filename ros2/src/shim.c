@@ -7,10 +7,14 @@
 // to the caller until it releases it, from any thread; while every buffer is on loan, messages
 // are taken into a scratch buffer that the next take overwrites.
 //
+// Every subscription in a process shares one ROS context and node, created by the first open
+// and destroyed by the last close.
+//
 // A subscription either waits for messages itself (`raio_ros_take` with a timeout) or lets the
 // middleware call back when one arrives (`raio_ros_on_message`), so that no thread of ours waits.
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,10 +28,17 @@
 
 #define RAIO_ROS_SLOTS 8
 
-typedef struct raio_ros_subscription {
+// The process's ROS context and node, and how many subscriptions use them.
+static struct {
+  pthread_mutex_t lock;
+  int users;
   rcl_context_t context;
   rcl_node_t node;
+} shared = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+typedef struct raio_ros_subscription {
   rcl_subscription_t subscription;
+  rcl_guard_condition_t interrupt;  // Ends a waiting take early, for `raio_ros_interrupt`.
   rcl_wait_set_t wait_set;
   // RAIO_ROS_SLOTS loanable buffers, then the scratch buffer.
   rcl_serialized_message_t buffers[RAIO_ROS_SLOTS + 1];
@@ -35,6 +46,7 @@ typedef struct raio_ros_subscription {
   int next;     // The buffer to try first at the next take.
   int buffers_ready;  // How many buffers `raio_ros_open` initialized.
   int stage;  // How far `raio_ros_open` got, so that `raio_ros_close` undoes only that.
+              // 1: joined the node, 2: subscribed, 3: can be interrupted, 4: has a wait set.
 } raio_ros_subscription;
 
 static void set_error(char *error, size_t size, const char *what) {
@@ -72,16 +84,57 @@ static const rosidl_message_type_support_t *load_type_support(
 // Cleanup cannot do anything about a failure, so its results are discarded on purpose.
 static void ignore(int result) { (void)result; }
 
+// Use the process's ROS node, creating it (named `node_name`) if no subscription has.
+// Return 0, or -1 and describe the problem in `error`.
+static int join_node(const char *node_name, char *error, size_t size) {
+  pthread_mutex_lock(&shared.lock);
+  int result = 0;
+  if (shared.users == 0) {
+    rcl_init_options_t init_options = rcl_get_zero_initialized_init_options();
+    rcl_node_options_t node_options = rcl_node_get_default_options();
+    shared.context = rcl_get_zero_initialized_context();
+    shared.node = rcl_get_zero_initialized_node();
+    if (rcl_init_options_init(&init_options, rcutils_get_default_allocator()) != RCL_RET_OK) {
+      set_error(error, size, "cannot initialize ROS options");
+      result = -1;
+    } else {
+      rcl_ret_t ret = rcl_init(0, NULL, &init_options, &shared.context);
+      ignore(rcl_init_options_fini(&init_options));
+      if (ret != RCL_RET_OK) {
+        set_error(error, size, "cannot initialize ROS");
+        result = -1;
+      } else if (rcl_node_init(&shared.node, node_name, "", &shared.context, &node_options) !=
+                 RCL_RET_OK) {
+        set_error(error, size, "cannot create the ROS node");
+        ignore(rcl_shutdown(&shared.context));
+        ignore(rcl_context_fini(&shared.context));
+        result = -1;
+      }
+    }
+  }
+  if (result == 0) shared.users++;
+  pthread_mutex_unlock(&shared.lock);
+  return result;
+}
+
+// Stop using the process's ROS node; the last subscription to leave destroys it.
+static void leave_node(void) {
+  pthread_mutex_lock(&shared.lock);
+  if (--shared.users == 0) {
+    ignore(rcl_node_fini(&shared.node));
+    ignore(rcl_shutdown(&shared.context));
+    ignore(rcl_context_fini(&shared.context));
+  }
+  pthread_mutex_unlock(&shared.lock);
+}
+
 void raio_ros_close(raio_ros_subscription *s) {
   if (s == NULL) return;
   for (int i = 0; i < s->buffers_ready; i++) ignore(rmw_serialized_message_fini(&s->buffers[i]));
   if (s->stage >= 4) ignore(rcl_wait_set_fini(&s->wait_set));
-  if (s->stage >= 3) ignore(rcl_subscription_fini(&s->subscription, &s->node));
-  if (s->stage >= 2) ignore(rcl_node_fini(&s->node));
-  if (s->stage >= 1) {
-    ignore(rcl_shutdown(&s->context));
-    ignore(rcl_context_fini(&s->context));
-  }
+  if (s->stage >= 3) ignore(rcl_guard_condition_fini(&s->interrupt));
+  if (s->stage >= 2) ignore(rcl_subscription_fini(&s->subscription, &shared.node));
+  if (s->stage >= 1) leave_node();
   rcl_reset_error();
   free(s);
 }
@@ -95,30 +148,11 @@ raio_ros_subscription *raio_ros_open(const char *node_name, const char *topic, c
   raio_ros_subscription *s = calloc(1, sizeof *s);
   rcl_allocator_t allocator = rcutils_get_default_allocator();
 
-  rcl_init_options_t init_options = rcl_get_zero_initialized_init_options();
-  if (rcl_init_options_init(&init_options, allocator) != RCL_RET_OK) {
-    set_error(error, size, "cannot initialize ROS options");
-    raio_ros_close(s);
-    return NULL;
-  }
-  s->context = rcl_get_zero_initialized_context();
-  rcl_ret_t ret = rcl_init(0, NULL, &init_options, &s->context);
-  ignore(rcl_init_options_fini(&init_options));
-  if (ret != RCL_RET_OK) {
-    set_error(error, size, "cannot initialize ROS");
+  if (join_node(node_name, error, size) != 0) {
     raio_ros_close(s);
     return NULL;
   }
   s->stage = 1;
-
-  s->node = rcl_get_zero_initialized_node();
-  rcl_node_options_t node_options = rcl_node_get_default_options();
-  if (rcl_node_init(&s->node, node_name, "", &s->context, &node_options) != RCL_RET_OK) {
-    set_error(error, size, "cannot create the ROS node");
-    raio_ros_close(s);
-    return NULL;
-  }
-  s->stage = 2;
 
   s->subscription = rcl_get_zero_initialized_subscription();
   rcl_subscription_options_t options = rcl_subscription_get_default_options();
@@ -126,16 +160,26 @@ raio_ros_subscription *raio_ros_open(const char *node_name, const char *topic, c
   options.qos.depth = depth;
   options.qos.reliability =
       reliable ? RMW_QOS_POLICY_RELIABILITY_RELIABLE : RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT;
-  if (rcl_subscription_init(&s->subscription, &s->node, type_support, topic, &options) !=
+  if (rcl_subscription_init(&s->subscription, &shared.node, type_support, topic, &options) !=
       RCL_RET_OK) {
     set_error(error, size, "cannot subscribe");
+    raio_ros_close(s);
+    return NULL;
+  }
+  s->stage = 2;
+
+  s->interrupt = rcl_get_zero_initialized_guard_condition();
+  if (rcl_guard_condition_init(&s->interrupt, &shared.context,
+                               rcl_guard_condition_get_default_options()) != RCL_RET_OK) {
+    set_error(error, size, "cannot create the guard condition");
     raio_ros_close(s);
     return NULL;
   }
   s->stage = 3;
 
   s->wait_set = rcl_get_zero_initialized_wait_set();
-  if (rcl_wait_set_init(&s->wait_set, 1, 0, 0, 0, 0, 0, &s->context, allocator) != RCL_RET_OK) {
+  if (rcl_wait_set_init(&s->wait_set, 1, 1, 0, 0, 0, 0, &shared.context, allocator) !=
+      RCL_RET_OK) {
     set_error(error, size, "cannot create the wait set");
     raio_ros_close(s);
     return NULL;
@@ -191,7 +235,8 @@ int raio_ros_take(raio_ros_subscription *s, int64_t timeout_ns, int *slot, const
     }
     if (attempt == 1 || timeout_ns == 0) return 0;
     if (rcl_wait_set_clear(&s->wait_set) != RCL_RET_OK ||
-        rcl_wait_set_add_subscription(&s->wait_set, &s->subscription, NULL) != RCL_RET_OK) {
+        rcl_wait_set_add_subscription(&s->wait_set, &s->subscription, NULL) != RCL_RET_OK ||
+        rcl_wait_set_add_guard_condition(&s->wait_set, &s->interrupt, NULL) != RCL_RET_OK) {
       set_error(error, size, "cannot wait");
       return -1;
     }
@@ -203,6 +248,11 @@ int raio_ros_take(raio_ros_subscription *s, int64_t timeout_ns, int *slot, const
     }
   }
   return 0;
+}
+
+// End a take that is waiting, from any thread; it returns 0 as if it had timed out.
+void raio_ros_interrupt(raio_ros_subscription *s) {
+  ignore(rcl_trigger_guard_condition(&s->interrupt));
 }
 
 // Return a loaned buffer, from any thread; the next takes may reuse it.
