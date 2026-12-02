@@ -40,50 +40,40 @@ GIT_USER=<Your GitHub username> yarn deploy
 
 If you are using GitHub pages for hosting, this command is a convenient way to build the website and push to the `gh-pages` branch.
 
-## Version Management
+## Versions
 
-## Create a docs version
+The documentation has one version for each release, and one for the newest commit.
 
-Release a version 1.0 of your project:
+| Version                                       | Source                   | Address            |
+| --------------------------------------------- | ------------------------ | ------------------ |
+| The newest release, which a reader gets first | `versions/<release>`     | `/docs/`           |
+| An older release                              | `versions/<release>`     | `/docs/<release>/` |
+| The newest commit, named like `0.2.0+abc1234` | `docs` and `sidebars.ts` | `/docs/next/`      |
+
+`versions/<release>` holds the documentation of a release as it was at the release:
+
+- `versions/<release>/docs` is a copy of the `docs` folder.
+- `versions/<release>/sidebars.ts` is a copy of `sidebars.ts`.
+
+The name of the newest commit's version is the version in `Cargo.toml` and the commit the site is built from, in the format of `raio::VERSION`. A build with uncommitted changes ends in `.dirty`.
+
+`docusaurus.config.ts` makes Docusaurus read the releases from the `versions` folder. The site has no `versioned_docs`, `versioned_sidebars` or `versions.json`, and `docusaurus docs:version`, which writes those, is not used.
+
+The notice at the top of a page of a version that is not the newest release has its wording in `i18n/en/code.json`, where Docusaurus reads replacements for the text of its theme.
+
+### The version of a release
+
+The release workflow adds `versions/<release>` to the pull request of the release, and renews it at each commit to `main` until the release. A release needs no other step.
+
+To add the version of a release by hand:
 
 ```bash
-npm run docusaurus docs:version 1.0
+mkdir versions/0.3.0
+cp -r docs versions/0.3.0/docs
+cp sidebars.ts versions/0.3.0/sidebars.ts
 ```
 
-The `docs` folder is copied into `versioned_docs/version-1.0` and `versions.json` is created.
+### Change the documentation
 
-Your docs now have 2 versions:
-
-- `1.0` at `http://localhost:5001/docs/` for the version 1.0 docs
-- `current` at `http://localhost:5001/docs/next/` for the **upcoming, unreleased docs**
-
-## Add a Version Dropdown
-
-To navigate seamlessly across versions, add a version dropdown.
-
-Modify the `docusaurus.config.js` file:
-
-```js title="docusaurus.config.js"
-export default {
-  themeConfig: {
-    navbar: {
-      items: [
-        // highlight-start
-        {
-          type: "docsVersionDropdown",
-        },
-        // highlight-end
-      ],
-    },
-  },
-};
-```
-
-The docs version dropdown appears in your navbar:
-
-## Update an existing version
-
-It is possible to edit versioned docs in their respective folder:
-
-- `versioned_docs/version-1.0/hello.md` updates `http://localhost:5001/docs/hello`
-- `docs/hello.md` updates `http://localhost:5001/docs/next/hello`
+- `docs/quick-start.md` is the page at `/docs/next/quick-start`.
+- `versions/0.2.0/docs/quick-start.md` is the page of release 0.2.0. Change it only to correct what the documentation of that release says.

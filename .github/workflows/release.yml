@@ -28,12 +28,49 @@ jobs:
         with:
           config-file: .github/release-please-config.json
           manifest-file: .github/.release-please-manifest.json
-      - name: Start the checks of the release pull request
-        if: steps.release.outputs.pr
+      - name: Find the release pull request
+        id: pending
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          BRANCH: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}
+          CHANGED: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}
+        run: |
+          # The pull request that release-please changed just now, or else the one that is open.
+          BRANCH="${CHANGED:-$(gh pr list --state open --base "$GITHUB_REF_NAME" --label "autorelease: pending" --json headRefName --jq ".[0].headRefName // empty")}"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.pending.outputs.branch
+        with:
+          ref: ${{ steps.pending.outputs.branch }}
+      - name: Add the documentation of the release to its pull request
+        id: documentation
+        if: steps.pending.outputs.branch
+        env:
+          BRANCH: ${{ steps.pending.outputs.branch }}
+        run: |
+          # docs/versions/<release> is a copy of docs/docs and docs/sidebars.ts. The copy is of the
+          # commit that started this run, so the release has the documentation of the newest commit.
+          VERSION=$(jq --raw-output '."."' .github/.release-please-manifest.json)
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          rm -rf "docs/versions/$VERSION"
+          mkdir -p "docs/versions/$VERSION"
+          git archive "$GITHUB_SHA" docs/docs docs/sidebars.ts | tar --extract --strip-components=1 --directory "docs/versions/$VERSION"
+          git add "docs/versions/$VERSION"
+          if git diff --cached --quiet; then
+            echo "The pull request has the documentation of $VERSION already"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --message "chore(docs): add the documentation of $VERSION"
+          git push origin "HEAD:$BRANCH"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+      - name: Start the checks of the release pull request
+        if: steps.release.outputs.pr || steps.documentation.outputs.pushed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.pending.outputs.branch }}
         run: |
           gh workflow run ci.yml --ref "$BRANCH"
           gh workflow run pr-title.yml --ref "$BRANCH"
