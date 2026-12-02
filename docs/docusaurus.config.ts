@@ -22,6 +22,14 @@ function unreleasedVersion(): string {
   }
 }
 
+function decoded(address: string): string {
+  try {
+    return decodeURIComponent(address);
+  } catch {
+    return address;
+  }
+}
+
 function imagesAreInTheDocumentation() {
   type Node = { type: string; url?: string; children?: Node[] };
   return (tree: Node, file: { path: string }) => {
@@ -30,7 +38,7 @@ function imagesAreInTheDocumentation() {
     const check = (node: Node) => {
       const image = node.type === "image" ? node.url : undefined;
       if (image && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(image)) {
-        const target = path.resolve(path.dirname(file.path), decodeURIComponent(image));
+        const target = path.resolve(path.dirname(file.path), decoded(image));
         if (image.startsWith("@site/") || image.startsWith("/") || !target.startsWith(folder + path.sep)) {
           const page = path.relative(__dirname, file.path);
           throw new Error(`${page} shows the image ${image}, which is not in ${path.relative(__dirname, folder)}. Put the image next to the page, so that every release keeps its own copy.`);
