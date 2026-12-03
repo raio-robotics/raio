@@ -48,10 +48,17 @@ def connect(
 
 
 def run(*nodes: Node, fast_forward: bool = False) -> None:
-    """Run each node in its own process until all of them finish."""
+    """Run each node in its own process until all of them finish.
+
+    When `RAIO_DESCRIBE` names a file, write the app's description there instead and return.
+    """
     if states.running is not None:
         raise RuntimeError("raio.run cannot be called from inside a node")
     connections, serializers = _wire(_node_ids("run", nodes))
+    described = os.environ.get("RAIO_DESCRIBE")
+    if described:
+        core.describe(described, _shown(nodes), connections)
+        return
     # The coordinator is 0, so the ids of the nodes count from 1.
     nodes = dict(enumerate(nodes, start=1))
     # Pickling comes first, so that a node that cannot be sent fails before anything starts.
@@ -62,12 +69,17 @@ def run(*nodes: Node, fast_forward: bool = False) -> None:
             sent = cloudpickle.dumps((node, serializers[node_id]))
             code[node_id] = pickle.dumps((sys.path, sent))
     coordinator = core.coordinator(len(nodes), connections, code)
-    _launch(nodes, coordinator, fast_forward)
+    _launch(nodes, coordinator, fast_forward, (_shown(nodes.values()), connections))
 
 
 def diagram(path: str | os.PathLike, *nodes: Node) -> None:
     """Draw the nodes and their connections to an SVG file, in the style of Lingua Franca."""
     connections, _ = _wire(_node_ids("diagram", nodes))
+    core.diagram(path, _shown(nodes), connections)
+
+
+def _shown(nodes):
+    """What a diagram or a description shows of each node: its name, ports and tasks."""
     shown = []
     for node in nodes:
         ports = [(port._name, port._kind) for port in node._ports]
@@ -79,7 +91,7 @@ def diagram(path: str | os.PathLike, *nodes: Node) -> None:
                 triggers = [getattr(node, trigger._name)._index for trigger in triggers]
             tasks.append((name, triggers))
         shown.append((type(node).__name__, ports, tasks))
-    core.diagram(path, shown, connections)
+    return shown
 
 
 def _node_ids(caller, nodes):
@@ -129,26 +141,29 @@ def _wire(node_ids):
     return connections, serializers
 
 
-def _launch(nodes, coordinator, fast_forward):
+def _launch(nodes, coordinator, fast_forward, described):
     """Start one process per node, which joins the app through the coordinator; wait for all.
 
     `nodes` maps the id of each node to the node. The launcher reports what it sees to the
     coordinator, a ^C or the exit of a node's process, and the coordinator shuts the app down.
+    The registry lists the app, as `described` shows its nodes and connections, while it runs.
     """
     flush_output()
     command = [sys.executable, "-m", "raio._py.process"]
     command += ["--coordinator_endpoint", coordinator.endpoint]
     if fast_forward:
         command.append("--fast_forward")
-    children, reported, interrupt = {}, set(), None
+    children, reported, interrupt, registration = {}, set(), None, None
     try:
         for node_id, node in nodes.items():
             if isinstance(node, RustNode):
                 children[node_id] = node.start(node_id, coordinator.endpoint)
             else:
                 children[node_id] = subprocess.Popen([*command, "--node_id", str(node_id)])
+        processes = [(node_id, child.pid) for node_id, child in children.items()]
+        registration = core.register_app(coordinator.endpoint, *described, processes)
         try:
-            _report_exits(children, coordinator, reported)
+            _report_exits(children, coordinator, reported, registration)
         except KeyboardInterrupt as error:
             # On ^C every node runs its shutdown method at once and then ends by itself.
             interrupt = error
@@ -159,9 +174,13 @@ def _launch(nodes, coordinator, fast_forward):
         # The coordinator has given up on the nodes that went silent, so nothing waits for them.
         end_processes([children[node_id] for node_id in silent])
         statuses = {node_id: child.wait() for node_id, child in children.items()}
+        registration.finish()
     except BaseException:
         end_processes(children.values())  # A second ^C, or any other error, ends the nodes.
         raise
+    finally:
+        if registration is not None:
+            registration.close()
     if interrupt is not None:
         raise interrupt
     # A node may still fail once the coordinator has seen it end.
@@ -174,9 +193,11 @@ def _launch(nodes, coordinator, fast_forward):
         raise RuntimeError(f"node {node_id} ({type(nodes[node_id]).__name__}) {outcome}")
 
 
-def _report_exits(children, coordinator, reported):
+def _report_exits(children, coordinator, reported, registration=None):
     """Report the exit of each node's process to the coordinator, until it has ended the app."""
     while not coordinator.finished():
+        if registration is not None and registration.shutdown_requested():
+            raise KeyboardInterrupt
         for node_id, child in children.items():
             if node_id not in reported and child.poll() is not None:
                 coordinator.node_exited(node_id, child.returncode == 0)

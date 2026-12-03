@@ -25,6 +25,7 @@ rmp-serde = "1" # MessagePack, the serializer that nodes in other languages shar
 serde = {version = "1.0", features = ["derive"]}
 serde_bytes = {version = "0.11", optional = true} # Encodes the value of a frame as one block of bytes.
 serde_json = "1" # The graph that elkrs takes and returns.
+tempfile = "3.19" # Private launcher sockets and atomically published registry entries.
 
 [dev-dependencies]
 async-io = "2" # Supplies the external timer used by the foreign-future example.

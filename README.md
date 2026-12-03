@@ -67,6 +67,14 @@ $ python hello.py
 hello world
 ```
 
+The `raio` command shows an app's nodes and connections, lists running apps and stops them:
+
+```console
+$ raio graph hello.py
+$ raio ps
+$ raio stop <pid>
+```
+
 ## Learn More
 
 The [documentation](https://raio-robotics.com) has a tutorial, the concepts behind Raio, and the

@@ -9,11 +9,14 @@ use std::time::Duration;
 use super::interrupt;
 use super::run::Assignment;
 use crate::coordinator::{self, CoordinatorHandle, Failure, Graph};
+use crate::diagram::Diagram;
+use crate::introspect::{AppEntry, NodeProcess, Registration, Registry};
 use crate::node::NodeId;
 
 /// Start this program once for each node, wire the nodes through a coordinator, and wait
-/// until the app has ended. A node that fails ends the app.
-pub(super) fn launch(graph: Graph) {
+/// until the app has ended. A node that fails ends the app. The registry lists the app while it
+/// runs.
+pub(super) fn launch(graph: Graph, diagram: &Diagram) {
     let exe = std::env::current_exe().unwrap();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let nodes = graph.nodes;
@@ -37,7 +40,17 @@ pub(super) fn launch(graph: Graph) {
             (node_id, child.unwrap())
         })
         .collect();
-    report_exits(&mut children, &coordinator, &handle);
+    let processes = children.iter().map(|(&id, child)| NodeProcess {
+        id,
+        pid: child.id(),
+    });
+    let entry = AppEntry::new(&endpoint, processes.collect(), diagram);
+    // Tools cannot list an app that failed to register, but the app runs the same.
+    let mut registration = Registry::default()
+        .register(entry)
+        .inspect_err(|error| eprintln!("raio: cannot register the app: {error}"))
+        .ok();
+    report_exits(&mut children, &coordinator, &handle, registration.as_mut());
     let outcome = coordinator
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -51,6 +64,9 @@ pub(super) fn launch(graph: Graph) {
         .iter_mut()
         .map(|(node_id, child)| (*node_id, child.wait().unwrap()))
         .collect();
+    if let Some(registration) = registration {
+        registration.finish();
+    }
     match outcome {
         Err(Failure::Refused(refusal)) => panic!("{refusal}"),
         Err(Failure::Nodes { failed, silent }) if silent.contains(&failed[0]) => {
@@ -73,9 +89,16 @@ fn report_exits<T>(
     children: &mut BTreeMap<NodeId, Child>,
     coordinator: &JoinHandle<T>,
     handle: &CoordinatorHandle,
+    mut registration: Option<&mut Registration>,
 ) {
     let mut reported = BTreeSet::new();
     while !coordinator.is_finished() {
+        if registration
+            .as_deref_mut()
+            .is_some_and(Registration::shutdown_requested)
+        {
+            handle.shutdown_now();
+        }
         for (node_id, child) in children.iter_mut() {
             if !reported.contains(node_id)
                 && let Some(status) = child.try_wait().unwrap()
