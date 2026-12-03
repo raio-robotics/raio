@@ -1,4 +1,5 @@
-// A ROS 2 subscription that takes serialized messages, for any installed message type.
+// ROS 2 subscriptions that take serialized messages, and publishers that publish them, for any
+// installed message type.
 //
 // The type support is loaded by name at runtime from lib<package>__rosidl_typesupport_c.so, so
 // no message type needs code generated for it. Rust calls these functions through raio-ros2.
@@ -139,10 +140,24 @@ void raio_ros_close(raio_ros_subscription *s) {
   free(s);
 }
 
-// Open a subscription to `topic` with keep-last history of `depth`, reliable or best effort.
+// The quality of service: keep-last history of `depth`, reliable or best effort, and either
+// volatile or transient local (latched: late subscribers get the last `depth` messages).
+static rmw_qos_profile_t qos(size_t depth, int reliable, int transient_local) {
+  rmw_qos_profile_t qos = rmw_qos_profile_default;
+  qos.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
+  qos.depth = depth;
+  qos.reliability =
+      reliable ? RMW_QOS_POLICY_RELIABILITY_RELIABLE : RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT;
+  qos.durability = transient_local ? RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL
+                                   : RMW_QOS_POLICY_DURABILITY_VOLATILE;
+  return qos;
+}
+
+// Open a subscription to `topic` with the quality of service that `qos` describes.
 // Return NULL and describe the problem in `error` if it cannot be opened.
 raio_ros_subscription *raio_ros_open(const char *node_name, const char *topic, const char *type,
-                                     size_t depth, int reliable, char *error, size_t size) {
+                                     size_t depth, int reliable, int transient_local, char *error,
+                                     size_t size) {
   const rosidl_message_type_support_t *type_support = load_type_support(type, error, size);
   if (type_support == NULL) return NULL;
   raio_ros_subscription *s = calloc(1, sizeof *s);
@@ -156,10 +171,7 @@ raio_ros_subscription *raio_ros_open(const char *node_name, const char *topic, c
 
   s->subscription = rcl_get_zero_initialized_subscription();
   rcl_subscription_options_t options = rcl_subscription_get_default_options();
-  options.qos.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
-  options.qos.depth = depth;
-  options.qos.reliability =
-      reliable ? RMW_QOS_POLICY_RELIABILITY_RELIABLE : RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT;
+  options.qos = qos(depth, reliable, transient_local);
   if (rcl_subscription_init(&s->subscription, &shared.node, type_support, topic, &options) !=
       RCL_RET_OK) {
     set_error(error, size, "cannot subscribe");
@@ -273,5 +285,85 @@ int raio_ros_on_message(raio_ros_subscription *s, rcl_event_callback_t callback,
     return 0;
   }
   set_error(error, size, "cannot set the message callback");
+  return -1;
+}
+
+typedef struct raio_ros_publisher {
+  rcl_publisher_t publisher;
+  int stage;  // 1: joined the node, 2: has a publisher.
+} raio_ros_publisher;
+
+void raio_ros_publisher_close(raio_ros_publisher *p) {
+  if (p == NULL) return;
+  if (p->stage >= 2) ignore(rcl_publisher_fini(&p->publisher, &shared.node));
+  if (p->stage >= 1) leave_node();
+  rcl_reset_error();
+  free(p);
+}
+
+// Open a publisher of serialized messages on `topic`, with the quality of service of `qos`.
+// Return NULL and describe the problem in `error` if it cannot be opened.
+raio_ros_publisher *raio_ros_publisher_open(const char *node_name, const char *topic,
+                                            const char *type, size_t depth, int reliable,
+                                            int transient_local, char *error, size_t size) {
+  const rosidl_message_type_support_t *type_support = load_type_support(type, error, size);
+  if (type_support == NULL) return NULL;
+  raio_ros_publisher *p = calloc(1, sizeof *p);
+  if (join_node(node_name, error, size) != 0) {
+    raio_ros_publisher_close(p);
+    return NULL;
+  }
+  p->stage = 1;
+  p->publisher = rcl_get_zero_initialized_publisher();
+  rcl_publisher_options_t options = rcl_publisher_get_default_options();
+  options.qos = qos(depth, reliable, transient_local);
+  if (rcl_publisher_init(&p->publisher, &shared.node, type_support, topic, &options) !=
+      RCL_RET_OK) {
+    set_error(error, size, "cannot advertise");
+    raio_ros_publisher_close(p);
+    return NULL;
+  }
+  p->stage = 2;
+  return p;
+}
+
+// Publish `length` serialized bytes, from any thread, without copying them first.
+// Return 0, or -1 and describe the problem in `error`.
+int raio_ros_publish(raio_ros_publisher *p, const uint8_t *data, size_t length, char *error,
+                     size_t size) {
+  // rmw reads the buffer and neither keeps nor frees it.
+  rcl_serialized_message_t message = rmw_get_zero_initialized_serialized_message();
+  message.buffer = (uint8_t *)data;
+  message.buffer_length = length;
+  message.buffer_capacity = length;
+  message.allocator = rcutils_get_default_allocator();
+  if (rcl_publish_serialized_message(&p->publisher, &message, NULL) != RCL_RET_OK) {
+    set_error(error, size, "cannot publish");
+    return -1;
+  }
+  return 0;
+}
+
+// How many subscriptions match the publisher, or -1 if that cannot be told.
+long raio_ros_subscribers(raio_ros_publisher *p) {
+  size_t count = 0;
+  if (rcl_publisher_get_subscription_count(&p->publisher, &count) != RCL_RET_OK) {
+    rcl_reset_error();
+    return -1;
+  }
+  return (long)count;
+}
+
+// Wait up to `timeout_ns` until every matched subscription acknowledged what was published.
+// Return 1 when acknowledged, 0 on timeout, -2 if the middleware cannot tell, -1 on an error.
+int raio_ros_wait_for_acked(raio_ros_publisher *p, int64_t timeout_ns, char *error, size_t size) {
+  rcl_ret_t ret = rcl_publisher_wait_for_all_acked(&p->publisher, timeout_ns);
+  if (ret == RCL_RET_OK) return 1;
+  if (ret == RCL_RET_TIMEOUT) return 0;
+  if (ret == RCL_RET_UNSUPPORTED) {
+    rcl_reset_error();
+    return -2;
+  }
+  set_error(error, size, "cannot wait for acknowledgements");
   return -1;
 }

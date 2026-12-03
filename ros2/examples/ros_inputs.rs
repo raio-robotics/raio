@@ -4,6 +4,7 @@
 //! - `TRACE_OUT`: a directory that must not exist yet.
 //! - `TRACE_CAMERA_TOPIC` and `TRACE_CAMERA_COUNT`: a sensor_msgs/msg/Image topic, or count 0.
 //! - `TRACE_IMU_TOPIC` and `TRACE_IMU_COUNT`: a sensor_msgs/msg/Imu topic, or count 0.
+//! - `TRACE_CAMERA_QOS`, `TRACE_IMU_QOS`: `latched` for `Qos::latched()`, otherwise the default.
 //! - `TRACE_THREAD=1` takes messages on a thread of each input's own instead of on the node
 //!   after the middleware's callback.
 //!
@@ -17,7 +18,7 @@ use std::path::PathBuf;
 
 use raio::app::{Action, App, Assignment, Builder, Ports, node};
 use raio::node::Node;
-use raio_ros2::{Options, RosInput, RosMessage, monotonic_ns};
+use raio_ros2::{Options, Qos, RosInput, RosMessage, monotonic_ns};
 use sha2::{Digest, Sha256};
 
 #[derive(Ports)]
@@ -46,6 +47,10 @@ async fn record(node: &Node, action: &Action<RosMessage>, name: &str, message_ty
     let out = PathBuf::from(std::env::var("TRACE_OUT").unwrap());
     let options = Options {
         callback: std::env::var_os("TRACE_THREAD").is_none(),
+        qos: match std::env::var(format!("TRACE_{upper}_QOS")).as_deref() {
+            Ok("latched") => Qos::latched(),
+            _ => Qos::default(),
+        },
         ..Options::default()
     };
     let input = RosInput::start(node, &topic, message_type, options, action.handle())

@@ -1,0 +1,110 @@
+//! Relay a ROS 2 topic through a raio node back to ROS 2, for the outbound checks
+//! (benchmark/results/ros2-p2-*). Configured by the environment:
+//!
+//! - `RELAY_FROM`, `RELAY_TO`: the topics; `RELAY_TYPE`: their message type, such as
+//!   `sensor_msgs/msg/Image`; `RELAY_COUNT`: how many messages to relay before stopping.
+//! - `RELAY_FROM_QOS`, `RELAY_TO_QOS`: `latched` for `Qos::latched()`, otherwise the default.
+//! - `TRACE_OUT`: a directory that must not exist yet.
+//!
+//! The node publishes each message's bytes as it received them, without copying, so a
+//! subscriber of `RELAY_TO` gets the publisher's exact bytes. `relay.jsonl` records, per
+//! message, when the node's task held it and when its publish returned (`CLOCK_MONOTONIC` ns),
+//! then whether the sink acknowledged everything before the node stopped.
+//! After the last message the node keeps its output open for `RELAY_LINGER_MS` (default 0), so
+//! that late subscribers of a latched output can still join.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use raio::app::{Action, App, Assignment, Builder, Ports, node};
+use raio::node::Node;
+use raio_ros2::{Options, Qos, RosInput, RosMessage, RosOutput, monotonic_ns};
+
+fn var(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"))
+}
+
+fn qos(name: &str) -> Qos {
+    match std::env::var(name).as_deref() {
+        Ok("latched") => Qos::latched(),
+        _ => Qos::default(),
+    }
+}
+
+#[derive(Ports)]
+struct Relay {
+    node: Node,
+    messages: Action<RosMessage>,
+}
+
+#[node]
+impl Relay {
+    fn new(builder: &mut Builder) -> Self {
+        Self {
+            node: builder.node(),
+            messages: builder.action(),
+        }
+    }
+
+    #[task]
+    async fn relay(&self) {
+        let message_type = var("RELAY_TYPE");
+        let count: usize = var("RELAY_COUNT").parse().unwrap();
+        let out = PathBuf::from(var("TRACE_OUT"));
+        let output = RosOutput::open(&var("RELAY_TO"), &message_type, qos("RELAY_TO_QOS"))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let options = Options {
+            qos: qos("RELAY_FROM_QOS"),
+            ..Options::default()
+        };
+        let input = RosInput::start(
+            &self.node,
+            &var("RELAY_FROM"),
+            &message_type,
+            options,
+            self.messages.handle(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let mut rows = String::new();
+        for _ in 0..count {
+            let (message, _) = self.messages.wait().await.expect("the ROS input closed");
+            let receipt = monotonic_ns();
+            output.publish(message.bytes()).unwrap();
+            let published = monotonic_ns();
+            writeln!(
+                rows,
+                r#"{{"receipt_ns": {receipt}, "published_ns": {published}, "loaned": {}}}"#,
+                message.is_loaned()
+            )
+            .unwrap();
+        }
+        input.stop().unwrap();
+        // Closing the output would drop what is still in flight to its subscribers.
+        let acked = output.wait_for_acknowledgements(std::time::Duration::from_secs(5));
+        writeln!(rows, r#"{{"acked": "{acked:?}"}}"#).unwrap();
+        std::fs::write(out.join("relay.jsonl"), rows).unwrap();
+        let linger: u64 = std::env::var("RELAY_LINGER_MS").map_or(0, |ms| ms.parse().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(linger));
+    }
+}
+
+fn main() {
+    let launcher = Assignment::from_args().is_none();
+    let out = PathBuf::from(var("TRACE_OUT"));
+    if launcher {
+        std::fs::create_dir(&out).unwrap();
+    }
+    let mut app = App::new();
+    app.create_node(Relay::new);
+    app.run();
+    if launcher {
+        let cpu = [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN].map(|who| {
+            let mut usage = unsafe { std::mem::zeroed::<libc::rusage>() };
+            unsafe { libc::getrusage(who, &mut usage) };
+            let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+            seconds(usage.ru_utime) + seconds(usage.ru_stime)
+        });
+        let json = format!(r#"{{"receiver_tree_cpu_s": {}}}"#, cpu[0] + cpu[1]);
+        std::fs::write(out.join("cpu.json"), json).unwrap();
+    }
+}

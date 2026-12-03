@@ -1,4 +1,4 @@
-//! ROS 2 topics as inputs of raio nodes (prototype, specs/004 P0).
+//! ROS 2 topics as inputs and outputs of raio nodes (prototype, specs/004).
 //!
 //! A [`RosInput`] subscribes to a topic and sends each message to a raio
 //! [`Action`](raio::app::Action) as a physical event, with its serialized bytes. The middleware
@@ -10,6 +10,9 @@
 //! A message is taken into one of a few buffers that ROS reuses, and the node borrows that
 //! buffer until it drops the message, so the bytes are never copied. If the node holds every
 //! buffer, the next message is copied instead.
+//!
+//! A [`RosOutput`] publishes serialized messages from a node to a ROS 2 topic. Inputs and outputs
+//! of one process share one ROS node.
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::ops::Deref;
@@ -29,6 +32,7 @@ unsafe extern "C" {
         message_type: *const c_char,
         depth: usize,
         reliable: c_int,
+        transient_local: c_int,
         error: *mut c_char,
         size: usize,
     ) -> *mut c_void;
@@ -51,6 +55,31 @@ unsafe extern "C" {
         error: *mut c_char,
         size: usize,
     ) -> c_int;
+    fn raio_ros_publisher_open(
+        node: *const c_char,
+        topic: *const c_char,
+        message_type: *const c_char,
+        depth: usize,
+        reliable: c_int,
+        transient_local: c_int,
+        error: *mut c_char,
+        size: usize,
+    ) -> *mut c_void;
+    fn raio_ros_publish(
+        publisher: *mut c_void,
+        data: *const u8,
+        length: usize,
+        error: *mut c_char,
+        size: usize,
+    ) -> c_int;
+    fn raio_ros_subscribers(publisher: *mut c_void) -> std::ffi::c_long;
+    fn raio_ros_wait_for_acked(
+        publisher: *mut c_void,
+        timeout_ns: i64,
+        error: *mut c_char,
+        size: usize,
+    ) -> c_int;
+    fn raio_ros_publisher_close(publisher: *mut c_void);
 }
 
 /// A message as ROS delivered it.
@@ -124,21 +153,54 @@ pub enum Taken<'a> {
     Scratch(&'a [u8]),
 }
 
-/// The quality of service of a subscription.
+/// The quality of service of a subscription or publisher. Both ends of a topic must agree, as
+/// ROS requires: for example, a transient local subscription gets nothing from a volatile
+/// publisher.
 #[derive(Clone, Copy, Debug)]
 pub struct Qos {
+    /// How many messages are kept (keep-last history).
     pub depth: usize,
     pub reliable: bool,
+    /// Keep the last `depth` messages for subscribers that join later ("latched"), as
+    /// `/tf_static`, `/map` and `/robot_description` do.
+    pub transient_local: bool,
 }
 
 impl Default for Qos {
-    /// Reliable, keeping the last 10 messages: the rclpy default for `create_subscription(.., 10)`.
+    /// Reliable, volatile, keeping the last 10 messages: the rclcpp and rclpy default for
+    /// `create_subscription(.., 10)`.
     fn default() -> Self {
         Self {
             depth: 10,
             reliable: true,
+            transient_local: false,
         }
     }
+}
+
+impl Qos {
+    /// Reliable and transient local, keeping the last message: what latched topics such as
+    /// `/map` and `/robot_description` use. (`/tf_static` publishers keep more; use their depth.)
+    pub fn latched() -> Self {
+        Self {
+            depth: 1,
+            reliable: true,
+            transient_local: true,
+        }
+    }
+}
+
+/// The node name of every input and output in this process, which share one ROS node.
+fn node_name() -> String {
+    format!("raio_{}", std::process::id())
+}
+
+fn c_strings(parts: [&str; 3]) -> Result<[CString; 3], String> {
+    let mut strings = parts.map(|s| CString::new(s).map_err(|e| e.to_string()));
+    if let Some(error) = strings.iter_mut().find_map(|s| s.as_ref().err().cloned()) {
+        return Err(error);
+    }
+    Ok(strings.map(Result::unwrap))
 }
 
 /// An open subscription, closed once the subscription and every loan are gone.
@@ -177,8 +239,7 @@ fn error_text(buffer: &[c_char]) -> String {
 impl Subscription {
     /// Subscribe to a topic of a type such as `sensor_msgs/msg/Image`.
     pub fn open(node: &str, topic: &str, message_type: &str, qos: Qos) -> Result<Self, String> {
-        let text = |s: &str| CString::new(s).map_err(|e| e.to_string());
-        let (node, topic, message_type) = (text(node)?, text(topic)?, text(message_type)?);
+        let [node, topic, message_type] = c_strings([node, topic, message_type])?;
         let mut error = [0 as c_char; ERROR_SIZE];
         // SAFETY: The strings outlive the call; the error buffer has the size passed.
         let handle = unsafe {
@@ -189,6 +250,7 @@ impl Subscription {
                 m,
                 qos.depth,
                 qos.reliable as c_int,
+                qos.transient_local as c_int,
                 error.as_mut_ptr(),
                 ERROR_SIZE,
             )
@@ -396,8 +458,7 @@ impl RosInput {
         options: Options,
         action: ActionHandle<RosMessage>,
     ) -> Result<Self, String> {
-        let node_name = format!("raio_{}", std::process::id());
-        let subscription = Subscription::open(&node_name, topic, message_type, options.qos)?;
+        let subscription = Subscription::open(&node_name(), topic, message_type, options.qos)?;
         let delivery = Delivery {
             action,
             loan: options.loan,
@@ -525,5 +586,89 @@ impl RosInput {
 impl Drop for RosInput {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+/// Publishes serialized messages to a ROS 2 topic, from any thread.
+///
+/// A node publishes when its task calls [`publish`](Self::publish), so at the node's logical
+/// time. The bytes are a serialized message (CDR) of the output's type, for example the bytes
+/// of a [`RosMessage`] to relay it unchanged; they are not copied before the middleware
+/// serializes them onto the wire.
+pub struct RosOutput(*mut c_void);
+
+// SAFETY: rcl publishers may publish from any thread; closing needs `&mut` (Drop).
+unsafe impl Send for RosOutput {}
+unsafe impl Sync for RosOutput {}
+
+impl RosOutput {
+    /// Advertise a topic of a type such as `sensor_msgs/msg/Image`.
+    pub fn open(topic: &str, message_type: &str, qos: Qos) -> Result<Self, String> {
+        let [node, topic, message_type] = c_strings([&node_name(), topic, message_type])?;
+        let mut error = [0 as c_char; ERROR_SIZE];
+        // SAFETY: The strings outlive the call; the error buffer has the size passed.
+        let handle = unsafe {
+            raio_ros_publisher_open(
+                node.as_ptr(),
+                topic.as_ptr(),
+                message_type.as_ptr(),
+                qos.depth,
+                qos.reliable as c_int,
+                qos.transient_local as c_int,
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        if handle.is_null() {
+            return Err(error_text(&error));
+        }
+        Ok(Self(handle))
+    }
+
+    /// Publish a serialized message.
+    pub fn publish(&self, cdr: &[u8]) -> Result<(), String> {
+        let mut error = [0 as c_char; ERROR_SIZE];
+        // SAFETY: The publisher is open; the bytes and error buffer are valid for the call.
+        let result = unsafe {
+            raio_ros_publish(
+                self.0,
+                cdr.as_ptr(),
+                cdr.len(),
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        match result {
+            0 => Ok(()),
+            _ => Err(error_text(&error)),
+        }
+    }
+
+    /// Wait up to `timeout` until every matched reliable subscription has acknowledged what was
+    /// published: true if it has, false on timeout. Closing an output drops what is still in
+    /// flight, so a node that publishes just before it stops should wait here first.
+    pub fn wait_for_acknowledgements(&self, timeout: Duration) -> Result<bool, String> {
+        let mut error = [0 as c_char; ERROR_SIZE];
+        let timeout = i64::try_from(timeout.as_nanos()).unwrap_or(i64::MAX);
+        // SAFETY: The publisher is open; the error buffer has the size passed.
+        match unsafe { raio_ros_wait_for_acked(self.0, timeout, error.as_mut_ptr(), ERROR_SIZE) } {
+            1 => Ok(true),
+            0 => Ok(false),
+            -2 => Err("the middleware cannot report acknowledgements".to_string()),
+            _ => Err(error_text(&error)),
+        }
+    }
+
+    /// How many ROS subscriptions match this output, if the middleware can tell.
+    pub fn subscribers(&self) -> Option<usize> {
+        // SAFETY: The publisher is open.
+        usize::try_from(unsafe { raio_ros_subscribers(self.0) }).ok()
+    }
+}
+
+impl Drop for RosOutput {
+    fn drop(&mut self) {
+        // SAFETY: The handle came from raio_ros_publisher_open, and nothing uses it any more.
+        unsafe { raio_ros_publisher_close(self.0) }
     }
 }
