@@ -275,5 +275,6 @@ raio.run(sender, listener, fast_forward=True)  # same output, finishes at once
 
 ## Next steps
 
+- [Agent Skills](./agent-skills.md) for working with Raio in a coding assistant
 - [More examples](https://github.com/raio-robotics/raio) in Python and Rust
 - [Slack](https://join.slack.com/t/raio-hq/shared_invite/zt-4h90ce5q9-adb~cElnfDwekfEjcY0BtA) for questions

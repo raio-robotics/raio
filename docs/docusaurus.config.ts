@@ -3,8 +3,52 @@ import type { Config } from "@docusaurus/types";
 import type * as Preset from "@docusaurus/preset-classic";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
+
+function unreleasedVersion(): string {
+  const manifest = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8");
+  const version = /^version = "([^"]+)"/m.exec(manifest)?.[1];
+  if (!version) throw new Error("Cargo.toml has no version");
+  try {
+    const describe = ["describe", "--always", "--exclude=*", "--abbrev=7", "--dirty=.dirty"];
+    const commit = execFileSync("git", describe, { cwd: __dirname, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return `${version}+${commit.trim()}`;
+  } catch {
+    return version;
+  }
+}
+
+function decoded(address: string): string {
+  try {
+    return decodeURIComponent(address);
+  } catch {
+    return address;
+  }
+}
+
+function imagesAreInTheDocumentation() {
+  type Node = { type: string; url?: string; children?: Node[] };
+  return (tree: Node, file: { path: string }) => {
+    const [first, second] = path.relative(__dirname, file.path).split(path.sep);
+    const folder = path.join(__dirname, first === "versioned_docs" ? path.join(first, second) : first);
+    const check = (node: Node) => {
+      const image = node.type === "image" ? node.url : undefined;
+      if (image && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(image)) {
+        const target = path.resolve(path.dirname(file.path), decoded(image));
+        if (image.startsWith("@site/") || image.startsWith("/") || !target.startsWith(folder + path.sep)) {
+          const page = path.relative(__dirname, file.path);
+          throw new Error(`${page} shows the image ${image}, which is not in ${path.relative(__dirname, folder)}. Put the image next to the page, so that every release keeps its own copy.`);
+        }
+      }
+      node.children?.forEach(check);
+    };
+    check(tree);
+  };
+}
 
 const config: Config = {
   stylesheets: [
@@ -63,9 +107,13 @@ const config: Config = {
       "classic",
       {
         docs: {
+          beforeDefaultRemarkPlugins: [imagesAreInTheDocumentation],
           remarkPlugins: [remarkMath],
           rehypePlugins: [rehypeKatex],
           sidebarPath: "./sidebars.ts",
+          versions: {
+            current: { label: unreleasedVersion() },
+          },
           // editUrl: "https://github.com/facebook/docusaurus/tree/main/packages/create-docusaurus/templates/shared/",
         },
         blog: {
@@ -126,9 +174,15 @@ const config: Config = {
         },
         { to: "/blog", label: "Blog", position: "left" },
         {
-          href: "https://github.com/raio-robotics/raio",
-          label: "GitHub",
+          type: "docsVersionDropdown",
           position: "right",
+          dropdownActiveClassDisabled: true,
+        },
+        {
+          href: "https://github.com/raio-robotics/raio",
+          position: "right",
+          className: "header-github-link",
+          "aria-label": "GitHub repository",
         },
       ],
     },

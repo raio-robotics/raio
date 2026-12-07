@@ -28,12 +28,70 @@ jobs:
         with:
           config-file: .github/release-please-config.json
           manifest-file: .github/.release-please-manifest.json
-      - name: Start the checks of the release pull request
-        if: steps.release.outputs.pr
+      - name: Find the release pull request
+        id: pending
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          BRANCH: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}
+        run: |
+          # The branch is the one that release-please keeps in this repository, and never a name
+          # that comes from a pull request. It is used only while it has one open pull request that
+          # is not from a fork, that GitHub Actions opened, and that release-please marked.
+          RELEASE_BRANCH="release-please--branches--$GITHUB_REF_NAME"
+          FOUND=$(gh pr list --state open --base "$GITHUB_REF_NAME" --head "$RELEASE_BRANCH" --json isCrossRepository,author,labels --jq '
+            map(select((.isCrossRepository | not) and .author.login == "app/github-actions" and any(.labels[]; .name == "autorelease: pending"))) | length')
+          if [ "$FOUND" = 1 ]; then
+            echo "branch=$RELEASE_BRANCH" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.pending.outputs.branch
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.pending.outputs.branch
+        with:
+          node-version: 20
+          cache: yarn
+          cache-dependency-path: docs/yarn.lock
+      - name: Make the documentation version of the release
+        if: steps.pending.outputs.branch
+        working-directory: docs
+        env:
+          BRANCH: ${{ steps.pending.outputs.branch }}
+        run: |
+          git fetch --quiet --depth=1 origin "$BRANCH"
+          VERSION=$(git show "origin/$BRANCH:.github/.release-please-manifest.json" | jq --raw-output '."."')
+          # The version becomes the name of a folder, so it is three numbers and nothing else.
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The version of the release is not three numbers: $VERSION"; exit 1; }
+          # The release takes the place of the other releases of its minor version: 0.2.1 of 0.2.0.
+          MINOR="${VERSION%.*}"
+          rm -rf "versioned_docs/version-$MINOR."* "versioned_sidebars/version-$MINOR."*
+          jq --arg minor "$MINOR." 'map(select(startswith($minor) | not))' versions.json > "$RUNNER_TEMP/versions.json"
+          mv "$RUNNER_TEMP/versions.json" versions.json
+          yarn install --frozen-lockfile
+          yarn docusaurus docs:version "$VERSION"
+      - name: Add the documentation version to the pull request of the release
+        id: documentation
+        if: steps.pending.outputs.branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.pending.outputs.branch }}
+        run: |
+          git reset --quiet "origin/$BRANCH"
+          git add --all docs/versioned_docs docs/versioned_sidebars docs/versions.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --quiet --message "chore(docs): add the documentation of the release"
+            git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "HEAD:$BRANCH"
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Start the checks of the release pull request
+        if: steps.release.outputs.pr || steps.documentation.outputs.pushed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName || steps.pending.outputs.branch }}
         run: |
           gh workflow run ci.yml --ref "$BRANCH"
           gh workflow run pr-title.yml --ref "$BRANCH"
