@@ -1,9 +1,9 @@
-//! Trace a ROS 2 Image topic through a raio node, for the P0 measurement
-//! (benchmark/results/ros2-p0-*). Configured by the environment:
+//! Trace a ROS 2 Image topic through a raio node, to measure the time from publish to the node.
+//! Configured by the environment:
 //! `TRACE_TOPIC`, `TRACE_COUNT` and `TRACE_OUT`, a directory that must not exist yet.
-//! `TRACE_COPY=1` copies every message instead of borrowing ROS buffers, as P0 did.
+//! `TRACE_COPY=1` copies every message instead of borrowing ROS buffers.
 //! `TRACE_THREAD=1` takes messages on a thread of the input's own instead of on the node after
-//! the middleware's callback, as P0 and P0.1 did.
+//! the middleware's callback.
 //! `TRACE_DELAY_MS` blocks the node that long after each of the first 20 messages, so that
 //! queued messages hold every buffer and later ones must be copied.
 //!

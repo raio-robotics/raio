@@ -1,4 +1,4 @@
 # The build image for raio-ros2: ROS 2 Jazzy with a C compiler. Tag it raio-ros2-build:jazzy:
-#   docker build -t raio-ros2-build:jazzy -f ros2/Dockerfile.build ros2
+#   docker build -t raio-ros2-build:jazzy -f ros2-bridge/Dockerfile.build ros2-bridge
 FROM ros:jazzy-ros-core
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential && rm -rf /var/lib/apt/lists/*

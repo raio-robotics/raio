@@ -5,5 +5,5 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 docker run --rm --user "$(id -u):$(id -g)" --network none \
     -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e CARGO_NET_OFFLINE=true \
-    -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" -v "$repo:/raio" -w /raio/ros2 \
+    -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" -v "$repo:/raio" -w /raio/ros2-bridge \
     raio-ros2-build:jazzy bash -c 'source /opt/ros/jazzy/setup.bash && /cargo/bin/cargo "$@"' bash "$@"

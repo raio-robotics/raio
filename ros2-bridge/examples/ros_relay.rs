@@ -1,5 +1,5 @@
-//! Relay a ROS 2 topic through a raio node back to ROS 2, for the outbound checks
-//! (benchmark/results/ros2-p2-*). Configured by the environment:
+//! Relay a ROS 2 topic through a raio node back to ROS 2. `tests/roundtrip.py` runs it.
+//! Configured by the environment:
 //!
 //! - `RELAY_FROM`, `RELAY_TO`: the topics; `RELAY_TYPE`: their message type, such as
 //!   `sensor_msgs/msg/Image`; `RELAY_COUNT`: how many messages to relay before stopping.

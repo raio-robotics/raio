@@ -1,5 +1,5 @@
-//! Trace a camera topic and an IMU topic through two ROS inputs of one raio node, for the P0.5
-//! checks (benchmark/results/ros2-p05-*). Configured by the environment:
+//! Trace a camera topic and an IMU topic through two ROS inputs of one raio node, to check
+//! every message and measure its delivery. Configured by the environment:
 //!
 //! - `TRACE_OUT`: a directory that must not exist yet.
 //! - `TRACE_CAMERA_TOPIC` and `TRACE_CAMERA_COUNT`: a sensor_msgs/msg/Image topic, or count 0.

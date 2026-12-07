@@ -1,4 +1,4 @@
-//! ROS 2 topics as inputs and outputs of raio nodes (prototype, specs/004).
+//! ROS 2 topics as inputs and outputs of raio nodes (prototype).
 //!
 //! A [`RosInput`] subscribes to a topic and sends each message to a raio
 //! [`Action`](raio::app::Action) as a physical event, with its serialized bytes. The middleware
@@ -327,10 +327,10 @@ pub fn monotonic_ns() -> i64 {
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub qos: Qos,
-    /// Lend ROS buffers to the node; false copies every message, as P0 did.
+    /// Lend ROS buffers to the node; false copies every message.
     pub loan: bool,
     /// Have the middleware call back and take on the node's thread; false takes on a thread of
-    /// the input's own, which the message must wake first, as P0 did. Middleware without the
+    /// the input's own, which the message must wake first. Middleware without the
     /// callback uses that thread either way.
     pub callback: bool,
 }

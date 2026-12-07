@@ -1,0 +1,68 @@
+name: ROS 2 bridge
+
+# ros2-bridge/ builds only where ROS 2 is installed, so it is outside the workspace that CI checks
+# and gets this job of its own, in the official ROS 2 Jazzy image.
+on:
+  push:
+    branches: [main]
+    paths: [ros2-bridge/**, core/**, Cargo.toml, .github/workflows/ros2-bridge.yml]
+  pull_request:
+    paths: [ros2-bridge/**, core/**, Cargo.toml, .github/workflows/ros2-bridge.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep ROS discovery on this machine, and logs out of the checkout.
+  ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+  ROS_LOG_DIR: /tmp/roslogs
+
+jobs:
+  jazzy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: ros:jazzy-ros-core
+    defaults:
+      run:
+        shell: bash
+        working-directory: ros2-bridge
+    steps:
+      - name: Install a C compiler and the Cyclone DDS and Zenoh middleware
+        working-directory: /
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential curl ca-certificates git \
+            ros-jazzy-rmw-cyclonedds-cpp ros-jazzy-rmw-zenoh-cpp
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ros2-bridge
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: source /opt/ros/jazzy/setup.bash && cargo clippy --all-targets --locked -- -D warnings
+      - name: Build the examples
+        run: source /opt/ros/jazzy/setup.bash && cargo build --examples --locked
+      # Each check relays images ROS -> raio -> ROS and fails unless every image comes back
+      # intact and in order, lent rather than copied, and acknowledged.
+      - name: Round trip on Fast DDS
+        run: source /opt/ros/jazzy/setup.bash && python3 tests/roundtrip.py target/debug/examples/ros_relay
+        env:
+          RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      - name: Round trip on Cyclone DDS
+        run: source /opt/ros/jazzy/setup.bash && python3 tests/roundtrip.py target/debug/examples/ros_relay
+        env:
+          RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
+      - name: Round trip on Zenoh
+        run: source /opt/ros/jazzy/setup.bash && python3 tests/roundtrip.py target/debug/examples/ros_relay
+        env:
+          RMW_IMPLEMENTATION: rmw_zenoh_cpp

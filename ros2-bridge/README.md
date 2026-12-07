@@ -40,9 +40,46 @@ cargo build --release --examples
 
 Without ROS on the host, build the image in `Dockerfile.build` once, then run `./build-in-container.sh build --release --examples`. The script mounts the host's Rust toolchain. `Dockerfile.test` adds the Cyclone DDS and Zenoh middleware for testing.
 
+## Checks
+
+The workspace CI has no ROS, so the `ROS 2 bridge` workflow (`.github/workflows/ros2-bridge.yml`) checks this crate in the `ros:jazzy-ros-core` image. It runs when this crate, `core/` or the workspace manifest changes. It checks formatting and Clippy and builds the examples. Then `tests/roundtrip.py` relays 30 images ROS → raio → ROS on Fast DDS, Cyclone DDS and Zenoh. A run fails unless every image comes back intact and in order, lent rather than copied, and acknowledged. To run the same check locally in the test image:
+
+```bash
+docker run --rm -e RMW_IMPLEMENTATION=rmw_zenoh_cpp -v "$PWD:/b" raio-ros2-test:jazzy \
+    bash -c 'source /opt/ros/jazzy/setup.bash && python3 /b/tests/roundtrip.py /b/target/debug/examples/ros_relay'
+```
+
+## Large messages on Cyclone DDS
+
+Cyclone DDS needs larger socket receive buffers for messages of a few megabytes, such as 1080p images. With default settings, it dropped some 6 MB images on their way to an ordinary rclcpp subscriber in our tests. Every process that receives such a topic needs the buffers, not only the raio node, so this belongs to the deployment rather than to the bridge.
+
+1. Raise the kernel's limit, which caps every process's buffer (about 208 KiB by default on Ubuntu). This needs root, on the host: a container cannot raise it.
+
+   ```bash
+   sudo sysctl -w net.core.rmem_max=2147483647
+   ```
+
+2. Ask Cyclone for larger buffers in a configuration file, and name it in `CYCLONEDDS_URI` for every process, raio nodes included, since they read it like any ROS node:
+
+   ```xml
+   <CycloneDDS>
+     <Domain Id="any">
+       <Internal>
+         <SocketReceiveBufferSize min="10MB"/>
+       </Internal>
+     </Domain>
+   </CycloneDDS>
+   ```
+
+   ```bash
+   export CYCLONEDDS_URI=file:///absolute/path/to/cyclonedds.xml
+   ```
+
+Do step 1 first. If the limit stays below `min`, Cyclone does not start: creating the node fails with "failed to increase socket receive buffer size". Autoware's [DDS settings](https://docs.autoware.org/main/installation/additional-settings-for-developers/network-configuration/dds-settings/) give the same values, along with IP fragmentation settings for multi-machine setups.
+
 ## Examples
 
-These are the consumers measured under `benchmark/results/ros2-*`:
+The examples are the consumers used to check and measure the bridge, configured by environment variables:
 
 - `ros_trace`: one camera input.
 - `ros_inputs`: a camera and an IMU input on one node.
