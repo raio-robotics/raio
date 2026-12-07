@@ -3,7 +3,7 @@
 //! A [`RosInput`] subscribes to a topic and sends each message to a raio
 //! [`Action`](raio::app::Action) as a physical event, with its serialized bytes. The middleware
 //! calls back from its own thread when a message arrives, and a task of the input's own on the
-//! node takes it, so a message wakes one sleeping thread, the node's, as in rclcpp. No Python
+//! node takes it, so a message wakes one sleeping thread, the node's. No Python
 //! runs and the message never leaves the node's process. Any installed message type works: the
 //! type support is loaded by name, and the bytes are the ROS wire format (CDR).
 //!
@@ -84,7 +84,7 @@ unsafe extern "C" {
 
 /// A message as ROS delivered it.
 pub struct RosMessage {
-    bytes: Bytes,
+    message_bytes: MessageBytes,
     /// When the subscription took the message, in `CLOCK_MONOTONIC` nanoseconds.
     pub taken_ns: i64,
     /// When the input sent it to the node, after copying it if it was copied.
@@ -94,43 +94,43 @@ pub struct RosMessage {
 impl RosMessage {
     /// The serialized message (CDR), as on the wire.
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.message_bytes
     }
 
     /// True if the message borrows a ROS buffer, false if it was copied.
     pub fn is_loaned(&self) -> bool {
-        matches!(self.bytes, Bytes::Loaned(_))
+        matches!(self.message_bytes, MessageBytes::Loaned(_))
     }
 }
 
-enum Bytes {
-    Loaned(Loan),
+enum MessageBytes {
+    Loaned(RosBufferLoan),
     Copied(Vec<u8>),
 }
 
-impl Deref for Bytes {
+impl Deref for MessageBytes {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
         match self {
-            Bytes::Loaned(loan) => loan,
-            Bytes::Copied(bytes) => bytes,
+            MessageBytes::Loaned(loan) => loan,
+            MessageBytes::Copied(copied_bytes) => copied_bytes,
         }
     }
 }
 
 /// A message buffer that the subscription lent; dropping it gives the buffer back.
-pub struct Loan {
-    subscription: Arc<Handle>,
+pub struct RosBufferLoan {
+    subscription: Arc<SubscriptionHandle>,
     slot: c_int,
     data: *const u8,
     length: usize,
 }
 
 // SAFETY: The buffer is not written while it is on loan, and its release is atomic.
-unsafe impl Send for Loan {}
+unsafe impl Send for RosBufferLoan {}
 
-impl Deref for Loan {
+impl Deref for RosBufferLoan {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
@@ -140,7 +140,7 @@ impl Deref for Loan {
     }
 }
 
-impl Drop for Loan {
+impl Drop for RosBufferLoan {
     fn drop(&mut self) {
         // SAFETY: The slot was lent by this subscription and is released once.
         unsafe { raio_ros_release(self.subscription.raw, self.slot) }
@@ -148,8 +148,8 @@ impl Drop for Loan {
 }
 
 /// What a take returns: a loaned buffer, or a scratch buffer that the next take overwrites.
-pub enum Taken<'a> {
-    Loaned(Loan),
+pub enum TakenMessage<'a> {
+    Loaned(RosBufferLoan),
     Scratch(&'a [u8]),
 }
 
@@ -167,8 +167,8 @@ pub struct Qos {
 }
 
 impl Default for Qos {
-    /// Reliable, volatile, keeping the last 10 messages: the rclcpp and rclpy default for
-    /// `create_subscription(.., 10)`.
+    /// Reliable, volatile, keeping the last 10 messages: the ROS 2 default profile with a depth
+    /// of 10.
     fn default() -> Self {
         Self {
             depth: 10,
@@ -191,11 +191,11 @@ impl Qos {
 }
 
 /// The node name of every input and output in this process, which share one ROS node.
-fn node_name() -> String {
+fn process_node_name() -> String {
     format!("raio_{}", std::process::id())
 }
 
-fn c_strings(parts: [&str; 3]) -> Result<[CString; 3], String> {
+fn to_c_strings(parts: [&str; 3]) -> Result<[CString; 3], String> {
     let mut strings = parts.map(|s| CString::new(s).map_err(|e| e.to_string()));
     if let Some(error) = strings.iter_mut().find_map(|s| s.as_ref().err().cloned()) {
         return Err(error);
@@ -204,28 +204,28 @@ fn c_strings(parts: [&str; 3]) -> Result<[CString; 3], String> {
 }
 
 /// An open subscription, closed once the subscription and every loan are gone.
-struct Handle {
+struct SubscriptionHandle {
     raw: *mut c_void,
     /// What the middleware's callback uses, if one is set. It lives as long as the subscription
     /// so that a call still running when the callback is cleared finds it.
-    signal: OnceLock<Arc<Signal>>,
+    arrival_signal: OnceLock<Arc<ArrivalSignal>>,
 }
 
-// SAFETY: One thread takes at a time (the `Subscription`'s owner, the input's thread or its
+// SAFETY: One thread takes at a time (the `RosSubscription`'s owner, the input's thread or its
 // task on the node); loans only release, which the shim makes atomic.
-unsafe impl Send for Handle {}
-unsafe impl Sync for Handle {}
+unsafe impl Send for SubscriptionHandle {}
+unsafe impl Sync for SubscriptionHandle {}
 
-impl Drop for Handle {
+impl Drop for SubscriptionHandle {
     fn drop(&mut self) {
         // SAFETY: The handle came from raio_ros_open, and nothing uses it any more. Closing it
-        // ends the middleware's calls before `signal` is dropped.
+        // ends the middleware's calls before `arrival_signal` is dropped.
         unsafe { raio_ros_close(self.raw) }
     }
 }
 
 /// A subscription that takes serialized messages.
-pub struct Subscription(Arc<Handle>);
+pub struct RosSubscription(Arc<SubscriptionHandle>);
 
 const ERROR_SIZE: usize = 512;
 
@@ -236,13 +236,13 @@ fn error_text(buffer: &[c_char]) -> String {
         .into_owned()
 }
 
-impl Subscription {
+impl RosSubscription {
     /// Subscribe to a topic of a type such as `sensor_msgs/msg/Image`.
     pub fn open(node: &str, topic: &str, message_type: &str, qos: Qos) -> Result<Self, String> {
-        let [node, topic, message_type] = c_strings([node, topic, message_type])?;
-        let mut error = [0 as c_char; ERROR_SIZE];
+        let [node, topic, message_type] = to_c_strings([node, topic, message_type])?;
+        let mut error_buffer = [0 as c_char; ERROR_SIZE];
         // SAFETY: The strings outlive the call; the error buffer has the size passed.
-        let handle = unsafe {
+        let subscription_raw = unsafe {
             let (n, t, m) = (node.as_ptr(), topic.as_ptr(), message_type.as_ptr());
             raio_ros_open(
                 n,
@@ -251,21 +251,21 @@ impl Subscription {
                 qos.depth,
                 qos.reliable as c_int,
                 qos.transient_local as c_int,
-                error.as_mut_ptr(),
+                error_buffer.as_mut_ptr(),
                 ERROR_SIZE,
             )
         };
-        if handle.is_null() {
-            return Err(error_text(&error));
+        if subscription_raw.is_null() {
+            return Err(error_text(&error_buffer));
         }
-        Ok(Self(Arc::new(Handle {
-            raw: handle,
-            signal: OnceLock::new(),
+        Ok(Self(Arc::new(SubscriptionHandle {
+            raw: subscription_raw,
+            arrival_signal: OnceLock::new(),
         })))
     }
 
     /// Take the next message, waiting up to `timeout`, or not at all if it is zero.
-    pub fn take(&mut self, timeout: Duration) -> Result<Option<Taken<'_>>, String> {
+    pub fn take(&mut self, timeout: Duration) -> Result<Option<TakenMessage<'_>>, String> {
         // SAFETY: `&mut self` makes this the only take.
         unsafe { take(&self.0, timeout) }
     }
@@ -277,38 +277,41 @@ impl Subscription {
 ///
 /// No other take may run at the same time, and the scratch slice must be dropped before the
 /// next take.
-unsafe fn take(subscription: &Arc<Handle>, timeout: Duration) -> Result<Option<Taken<'_>>, String> {
+unsafe fn take(
+    subscription: &Arc<SubscriptionHandle>,
+    timeout: Duration,
+) -> Result<Option<TakenMessage<'_>>, String> {
     let (mut slot, mut data, mut length) = (0, std::ptr::null(), 0);
-    let mut error = [0 as c_char; ERROR_SIZE];
+    let mut error_buffer = [0 as c_char; ERROR_SIZE];
     let timeout = i64::try_from(timeout.as_nanos()).unwrap_or(i64::MAX);
     // SAFETY: The subscription is open; the out-pointers and error buffer are valid.
-    let taken = unsafe {
+    let take_result = unsafe {
         raio_ros_take(
             subscription.raw,
             timeout,
             &mut slot,
             &mut data,
             &mut length,
-            error.as_mut_ptr(),
+            error_buffer.as_mut_ptr(),
             ERROR_SIZE,
         )
     };
-    match (taken, slot) {
+    match (take_result, slot) {
         (1, -1) => {
             // SAFETY: The scratch buffer holds `length` bytes until the next take, which the
             // caller does not start while the slice lives.
-            Ok(Some(Taken::Scratch(unsafe {
+            Ok(Some(TakenMessage::Scratch(unsafe {
                 std::slice::from_raw_parts(data, length)
             })))
         }
-        (1, slot) => Ok(Some(Taken::Loaned(Loan {
+        (1, slot) => Ok(Some(TakenMessage::Loaned(RosBufferLoan {
             subscription: subscription.clone(),
             slot,
             data,
             length,
         }))),
         (0, _) => Ok(None),
-        _ => Err(error_text(&error)),
+        _ => Err(error_text(&error_buffer)),
     }
 }
 
@@ -325,7 +328,7 @@ pub fn monotonic_ns() -> i64 {
 
 /// How an input hands messages to its node.
 #[derive(Clone, Copy, Debug)]
-pub struct Options {
+pub struct RosInputOptions {
     pub qos: Qos,
     /// Lend ROS buffers to the node; false copies every message.
     pub loan: bool,
@@ -335,7 +338,7 @@ pub struct Options {
     pub callback: bool,
 }
 
-impl Default for Options {
+impl Default for RosInputOptions {
     fn default() -> Self {
         Self {
             qos: Qos::default(),
@@ -346,23 +349,23 @@ impl Default for Options {
 }
 
 /// Where messages go, until the input stops.
-struct Delivery {
+struct RosMessageSender {
     action: ActionHandle<RosMessage>,
     loan: bool,
 }
 
-impl Delivery {
+impl RosMessageSender {
     /// Send a taken message to the node.
-    fn send(&self, taken: Taken<'_>) {
+    fn send(&self, taken_message: TakenMessage<'_>) {
         let taken_ns = monotonic_ns();
-        let bytes = match taken {
-            Taken::Loaned(loan) if self.loan => Bytes::Loaned(loan),
-            Taken::Loaned(loan) => Bytes::Copied(loan.to_vec()),
-            Taken::Scratch(bytes) => Bytes::Copied(bytes.to_vec()),
+        let message_bytes = match taken_message {
+            TakenMessage::Loaned(loan) if self.loan => MessageBytes::Loaned(loan),
+            TakenMessage::Loaned(loan) => MessageBytes::Copied(loan.to_vec()),
+            TakenMessage::Scratch(scratch_bytes) => MessageBytes::Copied(scratch_bytes.to_vec()),
         };
         let sent_ns = monotonic_ns();
         self.action.send(RosMessage {
-            bytes,
+            message_bytes,
             taken_ns,
             sent_ns,
         });
@@ -373,11 +376,14 @@ impl Delivery {
     /// # Safety
     ///
     /// No other take of `subscription` may run at the same time.
-    unsafe fn drain(&self, subscription: &Arc<Handle>) -> Result<(), String> {
+    unsafe fn take_and_send_all(
+        &self,
+        subscription: &Arc<SubscriptionHandle>,
+    ) -> Result<(), String> {
         // SAFETY: The caller makes this the only take; each scratch slice is copied by `send`
         // before the next take.
-        while let Some(taken) = unsafe { take(subscription, Duration::ZERO) }? {
-            self.send(taken);
+        while let Some(taken_message) = unsafe { take(subscription, Duration::ZERO) }? {
+            self.send(taken_message);
         }
         Ok(())
     }
@@ -388,28 +394,33 @@ impl Delivery {
 /// The callback must not take: some middleware (rmw_zenoh) calls it while holding the lock that
 /// a take needs. So it only sets a flag and wakes the task, which takes on the node's thread.
 #[derive(Default)]
-struct Signal {
-    arrived: AtomicBool,
-    stopped: AtomicBool,
-    waker: Mutex<Option<Waker>>,
-    error: Mutex<Option<String>>,
+struct ArrivalSignal {
+    is_message_waiting: AtomicBool,
+    is_stopped: AtomicBool,
+    task_waker: Mutex<Option<Waker>>,
+    first_error: Mutex<Option<String>>,
 }
 
-impl Signal {
-    fn wake(&self) {
-        if let Some(waker) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+impl ArrivalSignal {
+    fn wake_task(&self) {
+        if let Some(waker) = self
+            .task_waker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             waker.wake();
         }
     }
 
     /// Wait until messages arrive (true) or the input stops (false).
-    async fn next(&self) -> bool {
+    async fn wait_for_messages(&self) -> bool {
         std::future::poll_fn(|cx| {
-            if self.stopped.load(Ordering::Acquire) {
+            if self.is_stopped.load(Ordering::Acquire) {
                 return Poll::Ready(false);
             }
-            *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
-            match self.arrived.swap(false, Ordering::AcqRel) {
+            *self.task_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
+            match self.is_message_waiting.swap(false, Ordering::AcqRel) {
                 true => Poll::Ready(true),
                 false => Poll::Pending,
             }
@@ -420,26 +431,28 @@ impl Signal {
 
 /// Called by the middleware, from its own thread, when messages arrive.
 unsafe extern "C" fn on_message(user_data: *const c_void, _count: usize) {
-    // SAFETY: `user_data` is the `Signal` held by the subscription's handle, which outlives
+    // SAFETY: `user_data` is the `ArrivalSignal` held by the subscription's handle, which outlives
     // every call because closing the subscription ends them before the handle is dropped.
-    let signal = unsafe { &*(user_data as *const Signal) };
-    signal.arrived.store(true, Ordering::Release);
-    signal.wake();
+    let arrival_signal = unsafe { &*(user_data as *const ArrivalSignal) };
+    arrival_signal
+        .is_message_waiting
+        .store(true, Ordering::Release);
+    arrival_signal.wake_task();
 }
 
 /// A topic that feeds an action of a node until the input is dropped.
 pub struct RosInput {
-    taker: Taker,
+    input_state: RosInputState,
 }
 
-enum Taker {
+enum RosInputState {
     /// The middleware calls back and a task on the node takes.
-    Callback(Arc<Handle>),
+    Callback(Arc<SubscriptionHandle>),
     Thread {
-        stop: Arc<AtomicBool>,
+        is_stop_requested: Arc<AtomicBool>,
         /// Interrupts the thread's waiting take, so that stopping does not wait for it.
-        subscription: Arc<Handle>,
-        thread: Option<JoinHandle<Result<(), String>>>,
+        subscription: Arc<SubscriptionHandle>,
+        take_thread: Option<JoinHandle<Result<(), String>>>,
     },
     Stopped,
 }
@@ -449,143 +462,161 @@ impl RosInput {
     ///
     /// The middleware calls back when messages arrive, and a task of the input's own on `node`
     /// takes them, so a message wakes only the node's thread. Middleware without the callback,
-    /// or `Options::callback` false, uses a thread of the input's own instead. The subscription
+    /// or `RosInputOptions::callback` false, uses a thread of the input's own instead. The subscription
     /// is opened before this returns, so an error surfaces here.
     pub fn start(
         node: &Node,
         topic: &str,
         message_type: &str,
-        options: Options,
+        options: RosInputOptions,
         action: ActionHandle<RosMessage>,
     ) -> Result<Self, String> {
-        let subscription = Subscription::open(&node_name(), topic, message_type, options.qos)?;
-        let delivery = Delivery {
+        let subscription =
+            RosSubscription::open(&process_node_name(), topic, message_type, options.qos)?;
+        let message_sender = RosMessageSender {
             action,
             loan: options.loan,
         };
-        if options.callback && Self::call_back(&subscription)? {
-            let (handle, signal) = (subscription.0.clone(), Self::signal(&subscription));
+        if options.callback && Self::set_message_callback(&subscription)? {
+            let (subscription_handle, arrival_signal) =
+                (subscription.0.clone(), Self::arrival_signal(&subscription));
             node.spawn(async move {
-                while signal.next().await {
-                    // SAFETY: This task is the subscription's only taker.
-                    if let Err(error) = unsafe { delivery.drain(&handle) } {
+                while arrival_signal.wait_for_messages().await {
+                    // SAFETY: No other code takes from this subscription.
+                    if let Err(error) =
+                        unsafe { message_sender.take_and_send_all(&subscription_handle) }
+                    {
                         // Stop, so that the node sees the action close, and keep the error.
-                        signal.error.lock().unwrap().get_or_insert(error);
+                        arrival_signal
+                            .first_error
+                            .lock()
+                            .unwrap()
+                            .get_or_insert(error);
                         break;
                     }
                 }
             });
             return Ok(Self {
-                taker: Taker::Callback(subscription.0),
+                input_state: RosInputState::Callback(subscription.0),
             });
         }
         Ok(Self {
-            taker: Self::thread(subscription, delivery),
+            input_state: Self::start_take_thread(subscription, message_sender),
         })
     }
 
-    fn signal(subscription: &Subscription) -> Arc<Signal> {
-        subscription.0.signal.get_or_init(Default::default).clone()
+    fn arrival_signal(subscription: &RosSubscription) -> Arc<ArrivalSignal> {
+        subscription
+            .0
+            .arrival_signal
+            .get_or_init(Default::default)
+            .clone()
     }
 
     /// Have the middleware call back; false if it cannot.
-    fn call_back(subscription: &Subscription) -> Result<bool, String> {
-        let signal = Self::signal(subscription);
-        let mut error = [0 as c_char; ERROR_SIZE];
-        // SAFETY: The subscription is open, and the handle holds `signal` as long as it is.
-        let set = unsafe {
+    fn set_message_callback(subscription: &RosSubscription) -> Result<bool, String> {
+        let arrival_signal = Self::arrival_signal(subscription);
+        let mut error_buffer = [0 as c_char; ERROR_SIZE];
+        // SAFETY: The subscription is open, and the handle holds `arrival_signal` as long as it is.
+        let callback_result = unsafe {
             raio_ros_on_message(
                 subscription.0.raw,
                 Some(on_message),
-                Arc::as_ptr(&signal) as *const c_void,
-                error.as_mut_ptr(),
+                Arc::as_ptr(&arrival_signal) as *const c_void,
+                error_buffer.as_mut_ptr(),
                 ERROR_SIZE,
             )
         };
-        match set {
+        match callback_result {
             1 => Ok(true),
             0 => Ok(false),
-            _ => Err(error_text(&error)),
+            _ => Err(error_text(&error_buffer)),
         }
     }
 
-    fn thread(mut subscription: Subscription, delivery: Delivery) -> Taker {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-        let handle = subscription.0.clone();
-        let thread = std::thread::spawn(move || {
-            while !stopped.load(Ordering::Relaxed) {
-                if let Some(taken) = subscription.take(Duration::from_millis(100))? {
-                    delivery.send(taken);
+    fn start_take_thread(
+        mut subscription: RosSubscription,
+        message_sender: RosMessageSender,
+    ) -> RosInputState {
+        let is_stop_requested = Arc::new(AtomicBool::new(false));
+        let thread_is_stop_requested = is_stop_requested.clone();
+        let subscription_handle = subscription.0.clone();
+        let take_thread = std::thread::spawn(move || {
+            while !thread_is_stop_requested.load(Ordering::Relaxed) {
+                if let Some(taken_message) = subscription.take(Duration::from_millis(100))? {
+                    message_sender.send(taken_message);
                 }
             }
             Ok(())
         });
-        Taker::Thread {
-            stop,
-            subscription: handle,
-            thread: Some(thread),
+        RosInputState::Thread {
+            is_stop_requested,
+            subscription: subscription_handle,
+            take_thread: Some(take_thread),
         }
     }
 
     /// True if the middleware calls back, false if a thread of the input's own takes.
     pub fn uses_callback(&self) -> bool {
-        matches!(self.taker, Taker::Callback(_))
+        matches!(self.input_state, RosInputState::Callback(_))
     }
 
     /// Stop taking messages and return the first error, if any.
     pub fn stop(mut self) -> Result<(), String> {
-        self.finish()
+        self.stop_taking()
     }
 
-    fn finish(&mut self) -> Result<(), String> {
-        match std::mem::replace(&mut self.taker, Taker::Stopped) {
-            Taker::Callback(handle) => {
-                let mut error = [0 as c_char; ERROR_SIZE];
+    fn stop_taking(&mut self) -> Result<(), String> {
+        match std::mem::replace(&mut self.input_state, RosInputState::Stopped) {
+            RosInputState::Callback(subscription_handle) => {
+                let mut error_buffer = [0 as c_char; ERROR_SIZE];
                 // SAFETY: The subscription is open. A call still running only wakes the task.
                 unsafe {
                     raio_ros_on_message(
-                        handle.raw,
+                        subscription_handle.raw,
                         None,
                         std::ptr::null(),
-                        error.as_mut_ptr(),
+                        error_buffer.as_mut_ptr(),
                         ERROR_SIZE,
                     )
                 };
-                let signal = handle.signal.get().expect("the callback was set");
+                let arrival_signal = subscription_handle
+                    .arrival_signal
+                    .get()
+                    .expect("the callback was set");
                 // The task ends, and drops the action handle, when the node next runs it.
-                signal.stopped.store(true, Ordering::Release);
-                signal.wake();
-                let error = signal
-                    .error
+                arrival_signal.is_stopped.store(true, Ordering::Release);
+                arrival_signal.wake_task();
+                let first_error = arrival_signal
+                    .first_error
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .take();
-                error.map_or(Ok(()), Err)
+                first_error.map_or(Ok(()), Err)
             }
-            Taker::Thread {
-                stop,
+            RosInputState::Thread {
+                is_stop_requested,
                 subscription,
-                mut thread,
+                mut take_thread,
             } => {
-                stop.store(true, Ordering::Relaxed);
+                is_stop_requested.store(true, Ordering::Relaxed);
                 // SAFETY: The subscription is open; interrupting is safe from any thread.
                 unsafe { raio_ros_interrupt(subscription.raw) };
-                match thread.take() {
-                    Some(thread) => thread
+                match take_thread.take() {
+                    Some(take_thread) => take_thread
                         .join()
                         .map_err(|_| "the ROS thread panicked".to_string())?,
                     None => Ok(()),
                 }
             }
-            Taker::Stopped => Ok(()),
+            RosInputState::Stopped => Ok(()),
         }
     }
 }
 
 impl Drop for RosInput {
     fn drop(&mut self) {
-        let _ = self.finish();
+        let _ = self.stop_taking();
     }
 }
 
@@ -604,10 +635,11 @@ unsafe impl Sync for RosOutput {}
 impl RosOutput {
     /// Advertise a topic of a type such as `sensor_msgs/msg/Image`.
     pub fn open(topic: &str, message_type: &str, qos: Qos) -> Result<Self, String> {
-        let [node, topic, message_type] = c_strings([&node_name(), topic, message_type])?;
-        let mut error = [0 as c_char; ERROR_SIZE];
+        let [node, topic, message_type] =
+            to_c_strings([&process_node_name(), topic, message_type])?;
+        let mut error_buffer = [0 as c_char; ERROR_SIZE];
         // SAFETY: The strings outlive the call; the error buffer has the size passed.
-        let handle = unsafe {
+        let publisher_raw = unsafe {
             raio_ros_publisher_open(
                 node.as_ptr(),
                 topic.as_ptr(),
@@ -615,32 +647,32 @@ impl RosOutput {
                 qos.depth,
                 qos.reliable as c_int,
                 qos.transient_local as c_int,
-                error.as_mut_ptr(),
+                error_buffer.as_mut_ptr(),
                 ERROR_SIZE,
             )
         };
-        if handle.is_null() {
-            return Err(error_text(&error));
+        if publisher_raw.is_null() {
+            return Err(error_text(&error_buffer));
         }
-        Ok(Self(handle))
+        Ok(Self(publisher_raw))
     }
 
     /// Publish a serialized message.
     pub fn publish(&self, cdr: &[u8]) -> Result<(), String> {
-        let mut error = [0 as c_char; ERROR_SIZE];
+        let mut error_buffer = [0 as c_char; ERROR_SIZE];
         // SAFETY: The publisher is open; the bytes and error buffer are valid for the call.
-        let result = unsafe {
+        let publish_result = unsafe {
             raio_ros_publish(
                 self.0,
                 cdr.as_ptr(),
                 cdr.len(),
-                error.as_mut_ptr(),
+                error_buffer.as_mut_ptr(),
                 ERROR_SIZE,
             )
         };
-        match result {
+        match publish_result {
             0 => Ok(()),
-            _ => Err(error_text(&error)),
+            _ => Err(error_text(&error_buffer)),
         }
     }
 
@@ -648,14 +680,16 @@ impl RosOutput {
     /// published: true if it has, false on timeout. Closing an output drops what is still in
     /// flight, so a node that publishes just before it stops should wait here first.
     pub fn wait_for_acknowledgements(&self, timeout: Duration) -> Result<bool, String> {
-        let mut error = [0 as c_char; ERROR_SIZE];
+        let mut error_buffer = [0 as c_char; ERROR_SIZE];
         let timeout = i64::try_from(timeout.as_nanos()).unwrap_or(i64::MAX);
         // SAFETY: The publisher is open; the error buffer has the size passed.
-        match unsafe { raio_ros_wait_for_acked(self.0, timeout, error.as_mut_ptr(), ERROR_SIZE) } {
+        match unsafe {
+            raio_ros_wait_for_acked(self.0, timeout, error_buffer.as_mut_ptr(), ERROR_SIZE)
+        } {
             1 => Ok(true),
             0 => Ok(false),
             -2 => Err("the middleware cannot report acknowledgements".to_string()),
-            _ => Err(error_text(&error)),
+            _ => Err(error_text(&error_buffer)),
         }
     }
 

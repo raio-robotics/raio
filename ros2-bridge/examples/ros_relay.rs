@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use raio::app::{Action, App, Assignment, Builder, Ports, node};
 use raio::node::Node;
-use raio_ros2::{Options, Qos, RosInput, RosMessage, RosOutput, monotonic_ns};
+use raio_ros2::{Qos, RosInput, RosInputOptions, RosMessage, RosOutput, monotonic_ns};
 
 fn var(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"))
@@ -53,9 +53,9 @@ impl Relay {
         let out = PathBuf::from(var("TRACE_OUT"));
         let output = RosOutput::open(&var("RELAY_TO"), &message_type, qos("RELAY_TO_QOS"))
             .unwrap_or_else(|error| panic!("{error}"));
-        let options = Options {
+        let options = RosInputOptions {
             qos: qos("RELAY_FROM_QOS"),
-            ..Options::default()
+            ..RosInputOptions::default()
         };
         let input = RosInput::start(
             &self.node,

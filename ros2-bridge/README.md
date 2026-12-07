@@ -3,7 +3,7 @@
 ROS 2 topics as inputs and outputs of raio nodes, for any message type and any ROS middleware. Tested on Fast DDS, Cyclone DDS and Zenoh.
 
 - **Inputs.** A `RosInput` subscribes with ROS 2's C client library (`rcl`) inside the node's process. It sends each message to the node's `Action` as a physical event.
-  - When a message arrives, the middleware calls back from its own thread, and a task the input runs on the node takes the message. Each message wakes one sleeping thread, the node's, as in rclcpp.
+  - When a message arrives, the middleware calls back from its own thread, and a task the input runs on the node takes the message. Each message wakes one sleeping thread, the node's.
   - The callback only signals; it never takes. Some middleware (rmw_zenoh) call it while holding a lock that a take needs.
   - Middleware without the callback gets a thread of the input's own instead.
 - **Outputs.** A `RosOutput` publishes serialized messages from the node, at its logical time, without copying them first. Closing an output drops what is still in flight, so a node that publishes just before it stops should call `wait_for_acknowledgements` first.
@@ -23,7 +23,7 @@ struct Relay {
 
 // In a task of the node:
 let output = RosOutput::open("/camera/relayed", "sensor_msgs/msg/Image", Qos::default())?;
-let input = RosInput::start(&self.node, "/camera", "sensor_msgs/msg/Image", Options::default(), self.images.handle())?;
+let input = RosInput::start(&self.node, "/camera", "sensor_msgs/msg/Image", RosInputOptions::default(), self.images.handle())?;
 while let Some((message, _)) = self.images.wait().await {
     // message.bytes() is the CDR message; message.taken_ns is when ROS handed it over.
     output.publish(message.bytes())?;

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use raio::app::{Action, App, Assignment, Builder, Ports, node};
 use raio::node::Node;
-use raio_ros2::{Options, Qos, RosInput, RosMessage, monotonic_ns};
+use raio_ros2::{Qos, RosInput, RosInputOptions, RosMessage, monotonic_ns};
 use sha2::{Digest, Sha256};
 
 #[derive(Ports)]
@@ -45,13 +45,13 @@ async fn record(node: &Node, action: &Action<RosMessage>, name: &str, message_ty
     }
     let topic = std::env::var(format!("TRACE_{upper}_TOPIC")).unwrap();
     let out = PathBuf::from(std::env::var("TRACE_OUT").unwrap());
-    let options = Options {
+    let options = RosInputOptions {
         callback: std::env::var_os("TRACE_THREAD").is_none(),
         qos: match std::env::var(format!("TRACE_{upper}_QOS")).as_deref() {
             Ok("latched") => Qos::latched(),
             _ => Qos::default(),
         },
-        ..Options::default()
+        ..RosInputOptions::default()
     };
     let input = RosInput::start(node, &topic, message_type, options, action.handle())
         .unwrap_or_else(|error| panic!("{error}"));

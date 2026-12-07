@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use raio::app::{Action, App, Assignment, Builder, Ports, node};
 use raio::node::Node;
-use raio_ros2::{Options, RosInput, RosMessage, monotonic_ns};
+use raio_ros2::{RosInput, RosInputOptions, RosMessage, monotonic_ns};
 use sha2::{Digest, Sha256};
 
 #[derive(Ports)]
@@ -55,10 +55,10 @@ impl Recorder {
         let topic = std::env::var("TRACE_TOPIC").unwrap();
         let count: usize = std::env::var("TRACE_COUNT").unwrap().parse().unwrap();
         let out = PathBuf::from(std::env::var("TRACE_OUT").unwrap());
-        let options = Options {
+        let options = RosInputOptions {
             loan: std::env::var_os("TRACE_COPY").is_none(),
             callback: std::env::var_os("TRACE_THREAD").is_none(),
-            ..Options::default()
+            ..RosInputOptions::default()
         };
         let input = RosInput::start(
             &self.node,
