@@ -78,17 +78,20 @@ impl App {
         if Assignment::from_args().is_some() {
             return;
         }
-        let diagram = Diagram {
-            nodes: self.nodes.iter().map(|node| node.diagram.clone()).collect(),
-            connections: self.connections.clone(),
-        };
-        let written = diagram.write(&path);
+        let written = self.to_diagram().write(&path);
         written.unwrap_or_else(|error| {
             panic!(
                 "cannot write the diagram to {}: {error}",
                 path.as_ref().display()
             )
         });
+    }
+
+    fn to_diagram(&self) -> Diagram {
+        Diagram {
+            nodes: self.nodes.iter().map(|node| node.diagram.clone()).collect(),
+            connections: self.connections.clone(),
+        }
     }
 
     /// Run this process's node, or launch a process for each node and coordinate them.
@@ -99,10 +102,14 @@ impl App {
                 let link = Link::open(assignment.node_id, &assignment.coordinator_endpoint);
                 self.nodes[assignment.node_id - 1].run(link)
             }
-            None => launch::launch(Graph {
-                nodes: self.nodes.len(),
-                connections: self.connections,
-            }),
+            None => {
+                let diagram = self.to_diagram();
+                let graph = Graph {
+                    nodes: self.nodes.len(),
+                    connections: self.connections,
+                };
+                launch::launch(graph, &diagram)
+            }
         }
     }
 }

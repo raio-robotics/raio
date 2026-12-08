@@ -69,6 +69,8 @@
 //! - [`coordinator`] and [`messages`]: the graph of an app, and how its nodes are wired and shut
 //!   down together.
 //! - [`diagram`]: a picture of an app, with its nodes, their tasks, and their connections.
+//! - [`introspect`]: what a running app tells tools about itself, through an HTTP API on a
+//!   socket of its own.
 //! - [`runtime`] and [`driver`]: the single-threaded executor under each node, and its I/O and
 //!   timers.
 //!
@@ -85,6 +87,7 @@ pub mod app;
 pub mod coordinator;
 pub mod diagram;
 pub mod driver;
+pub mod introspect;
 pub mod messages;
 pub mod node;
 pub mod runtime;

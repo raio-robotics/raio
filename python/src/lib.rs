@@ -5,6 +5,7 @@ mod awaitable;
 mod combine;
 mod coordinator;
 mod diagram;
+mod introspect;
 mod node;
 mod ports;
 mod run;
@@ -26,5 +27,6 @@ fn core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     task::register(module)?;
     run::register(module)?;
     diagram::register(module)?;
+    introspect::register(module)?;
     coordinator::register(module)
 }

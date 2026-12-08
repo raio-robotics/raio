@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "core/macros", "python"]
+members = ["cli", "core", "core/macros", "python"]
 default-members = ["core"]
 
 [workspace.package]

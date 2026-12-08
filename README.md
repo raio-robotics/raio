@@ -67,6 +67,14 @@ $ python hello.py
 hello world
 ```
 
+The `raio` command lists running apps, shows their nodes and connections, and shuts them down:
+
+```console
+$ raio ps
+$ raio graph <id>
+$ raio shutdown <id>
+```
+
 ## Learn More
 
 The [documentation](https://raio-robotics.com) has a tutorial, the concepts behind Raio, and the

@@ -62,12 +62,17 @@ def run(*nodes: Node, fast_forward: bool = False) -> None:
             sent = cloudpickle.dumps((node, serializers[node_id]))
             code[node_id] = pickle.dumps((sys.path, sent))
     coordinator = core.coordinator(len(nodes), connections, code)
-    _launch(nodes, coordinator, fast_forward)
+    _launch(nodes, coordinator, fast_forward, (_shown(nodes.values()), connections))
 
 
 def diagram(path: str | os.PathLike, *nodes: Node) -> None:
     """Draw the nodes and their connections to an SVG file, in the style of Lingua Franca."""
     connections, _ = _wire(_node_ids("diagram", nodes))
+    core.diagram(path, _shown(nodes), connections)
+
+
+def _shown(nodes):
+    """What a diagram or a description shows of each node: its name, ports and tasks."""
     shown = []
     for node in nodes:
         ports = [(port._name, port._kind) for port in node._ports]
@@ -79,7 +84,7 @@ def diagram(path: str | os.PathLike, *nodes: Node) -> None:
                 triggers = [getattr(node, trigger._name)._index for trigger in triggers]
             tasks.append((name, triggers))
         shown.append((type(node).__name__, ports, tasks))
-    core.diagram(path, shown, connections)
+    return shown
 
 
 def _node_ids(caller, nodes):
@@ -129,39 +134,49 @@ def _wire(node_ids):
     return connections, serializers
 
 
-def _launch(nodes, coordinator, fast_forward):
+def _launch(nodes, coordinator, fast_forward, described):
     """Start one process per node, which joins the app through the coordinator; wait for all.
 
     `nodes` maps the id of each node to the node. The launcher reports what it sees to the
     coordinator, a ^C or the exit of a node's process, and the coordinator shuts the app down.
+    While the app runs, it answers tools such as the `raio` command, as `described` shows its
+    nodes and connections.
     """
     flush_output()
     command = [sys.executable, "-m", "raio._py.process"]
     command += ["--coordinator_endpoint", coordinator.endpoint]
     if fast_forward:
         command.append("--fast_forward")
-    children, reported, interrupt = {}, set(), None
+    children, reported, interrupt, app_server = {}, set(), None, None
     try:
         for node_id, node in nodes.items():
             if isinstance(node, RustNode):
                 children[node_id] = node.start(node_id, coordinator.endpoint)
             else:
                 children[node_id] = subprocess.Popen([*command, "--node_id", str(node_id)])
+        processes = [(node_id, child.pid) for node_id, child in children.items()]
+        app_server = core.serve_app(coordinator, *described, processes)
         try:
-            _report_exits(children, coordinator, reported)
+            _report_exits(children, coordinator, reported, app_server)
         except KeyboardInterrupt as error:
             # On ^C every node runs its shutdown method at once and then ends by itself.
             interrupt = error
             coordinator.shutdown_now()
-            _report_exits(children, coordinator, reported)
+            _report_exits(children, coordinator, reported, app_server)
         # Raises the reason if the coordinator refused the graph.
         failed, silent = coordinator.join()
         # The coordinator has given up on the nodes that went silent, so nothing waits for them.
         end_processes([children[node_id] for node_id in silent])
         statuses = {node_id: child.wait() for node_id, child in children.items()}
+        for node_id, exit_code in statuses.items():
+            app_server.node_exited(node_id, exit_code)
+        app_server.finish()
     except BaseException:
         end_processes(children.values())  # A second ^C, or any other error, ends the nodes.
         raise
+    finally:
+        if app_server is not None:
+            app_server.close()
     if interrupt is not None:
         raise interrupt
     # A node may still fail once the coordinator has seen it end.
@@ -174,11 +189,12 @@ def _launch(nodes, coordinator, fast_forward):
         raise RuntimeError(f"node {node_id} ({type(nodes[node_id]).__name__}) {outcome}")
 
 
-def _report_exits(children, coordinator, reported):
+def _report_exits(children, coordinator, reported, app_server):
     """Report the exit of each node's process to the coordinator, until it has ended the app."""
     while not coordinator.finished():
         for node_id, child in children.items():
             if node_id not in reported and child.poll() is not None:
                 coordinator.node_exited(node_id, child.returncode == 0)
+                app_server.node_exited(node_id, child.returncode)
                 reported.add(node_id)
         time.sleep(0.01)  # The launcher only looks on, so it need not see an exit at once.

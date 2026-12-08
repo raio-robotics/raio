@@ -14,6 +14,7 @@ test = false
 doctest = false
 
 [dependencies]
+raio-cli = { path = "../cli" }
 raio-rs = { path = "../core", features = ["serde_bytes"] }
 pyo3 = "0.29"
 

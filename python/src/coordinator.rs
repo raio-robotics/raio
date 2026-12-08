@@ -11,10 +11,10 @@ use crate::time::PyTime;
 
 /// The coordinator of an app, running on its own thread.
 #[pyclass(module = "raio")]
-struct Coordinator {
-    endpoint: String,
+pub(crate) struct Coordinator {
+    pub(crate) endpoint: String,
     thread: Option<JoinHandle<Result<(), Failure>>>,
-    handle: CoordinatorHandle,
+    pub(crate) handle: CoordinatorHandle,
 }
 
 #[pymethods]
