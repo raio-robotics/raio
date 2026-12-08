@@ -19,6 +19,7 @@
 #include <rcl/error_handling.h>
 #include <rcl/rcl.h>
 #include <rcl/wait.h>
+#include <rmw/rmw.h>
 #include <rmw/serialized_message.h>
 #include <rosidl_runtime_c/message_type_support_struct.h>
 #include <stdatomic.h>
@@ -28,7 +29,9 @@
 
 #define RAIO_ROS_SLOTS 8
 
-// The process's ROS context and node, and how many subscriptions use them.
+// The process's ROS context and node, and how many subscriptions and publishers use them. `lock`
+// also serializes creating and destroying subscriptions and publishers, because rcl's per-node type
+// cache, which they update, has no lock of its own.
 static struct {
   pthread_mutex_t lock;
   int user_count;
@@ -138,8 +141,11 @@ void raio_ros_close(raio_ros_subscription *subscription) {
   if (subscription->opened_stage >= 4) discard_result(rcl_wait_set_fini(&subscription->wait_set));
   if (subscription->opened_stage >= 3)
     discard_result(rcl_guard_condition_fini(&subscription->interrupt_guard));
-  if (subscription->opened_stage >= 2)
+  if (subscription->opened_stage >= 2) {
+    pthread_mutex_lock(&process_node.lock);
     discard_result(rcl_subscription_fini(&subscription->rcl_subscription, &process_node.node));
+    pthread_mutex_unlock(&process_node.lock);
+  }
   if (subscription->opened_stage >= 1) leave_node();
   rcl_reset_error();
   free(subscription);
@@ -167,6 +173,10 @@ raio_ros_subscription *raio_ros_open(const char *node_name, const char *topic,
       load_type_support(message_type, error_buffer, error_size);
   if (type_support == NULL) return NULL;
   raio_ros_subscription *subscription = calloc(1, sizeof *subscription);
+  if (subscription == NULL) {
+    snprintf(error_buffer, error_size, "cannot allocate the subscription");
+    return NULL;
+  }
   rcl_allocator_t allocator = rcutils_get_default_allocator();
 
   if (join_node(node_name, error_buffer, error_size) != 0) {
@@ -178,8 +188,11 @@ raio_ros_subscription *raio_ros_open(const char *node_name, const char *topic,
   subscription->rcl_subscription = rcl_get_zero_initialized_subscription();
   rcl_subscription_options_t options = rcl_subscription_get_default_options();
   options.qos = qos_profile(depth, reliable, transient_local);
-  if (rcl_subscription_init(&subscription->rcl_subscription, &process_node.node, type_support,
-                            topic, &options) != RCL_RET_OK) {
+  pthread_mutex_lock(&process_node.lock);
+  rcl_ret_t init_result = rcl_subscription_init(&subscription->rcl_subscription, &process_node.node,
+                                                type_support, topic, &options);
+  pthread_mutex_unlock(&process_node.lock);
+  if (init_result != RCL_RET_OK) {
     set_error(error_buffer, error_size, "cannot subscribe");
     raio_ros_close(subscription);
     return NULL;
@@ -269,6 +282,8 @@ int raio_ros_take(raio_ros_subscription *subscription, int64_t timeout_ns, int *
       set_error(error_buffer, error_size, "cannot wait");
       return -1;
     }
+    // rcl_wait leaves only the ready entries; an interrupt ends the take even if a message came.
+    if (subscription->wait_set.guard_conditions[0] != NULL) return 0;
   }
   return 0;
 }
@@ -306,8 +321,11 @@ typedef struct raio_ros_publisher {
 
 void raio_ros_publisher_close(raio_ros_publisher *publisher) {
   if (publisher == NULL) return;
-  if (publisher->opened_stage >= 2)
+  if (publisher->opened_stage >= 2) {
+    pthread_mutex_lock(&process_node.lock);
     discard_result(rcl_publisher_fini(&publisher->rcl_publisher, &process_node.node));
+    pthread_mutex_unlock(&process_node.lock);
+  }
   if (publisher->opened_stage >= 1) leave_node();
   rcl_reset_error();
   free(publisher);
@@ -324,6 +342,10 @@ raio_ros_publisher *raio_ros_publisher_open(const char *node_name, const char *t
       load_type_support(message_type, error_buffer, error_size);
   if (type_support == NULL) return NULL;
   raio_ros_publisher *publisher = calloc(1, sizeof *publisher);
+  if (publisher == NULL) {
+    snprintf(error_buffer, error_size, "cannot allocate the publisher");
+    return NULL;
+  }
   if (join_node(node_name, error_buffer, error_size) != 0) {
     raio_ros_publisher_close(publisher);
     return NULL;
@@ -332,8 +354,11 @@ raio_ros_publisher *raio_ros_publisher_open(const char *node_name, const char *t
   publisher->rcl_publisher = rcl_get_zero_initialized_publisher();
   rcl_publisher_options_t options = rcl_publisher_get_default_options();
   options.qos = qos_profile(depth, reliable, transient_local);
-  if (rcl_publisher_init(&publisher->rcl_publisher, &process_node.node, type_support, topic,
-                         &options) != RCL_RET_OK) {
+  pthread_mutex_lock(&process_node.lock);
+  rcl_ret_t init_result = rcl_publisher_init(&publisher->rcl_publisher, &process_node.node,
+                                             type_support, topic, &options);
+  pthread_mutex_unlock(&process_node.lock);
+  if (init_result != RCL_RET_OK) {
     set_error(error_buffer, error_size, "cannot advertise");
     raio_ros_publisher_close(publisher);
     return NULL;
@@ -374,6 +399,8 @@ long raio_ros_subscribers(raio_ros_publisher *publisher) {
 // Return 1 when acknowledged, 0 on timeout, -2 if the middleware cannot tell, -1 on an error.
 int raio_ros_wait_for_acked(raio_ros_publisher *publisher, int64_t timeout_ns, char *error_buffer,
                             size_t error_size) {
+  // rmw_zenoh_cpp (Jazzy) reports success without waiting, so its success would confirm nothing.
+  if (strcmp(rmw_get_implementation_identifier(), "rmw_zenoh_cpp") == 0) return -2;
   rcl_ret_t rcl_result = rcl_publisher_wait_for_all_acked(&publisher->rcl_publisher, timeout_ns);
   if (rcl_result == RCL_RET_OK) return 1;
   if (rcl_result == RCL_RET_TIMEOUT) return 0;

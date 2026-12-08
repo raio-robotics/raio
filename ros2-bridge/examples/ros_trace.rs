@@ -30,7 +30,8 @@ fn read_image(cdr: &[u8]) -> (i64, String, &[u8]) {
     let u32_at = |at: usize| u32::from_le_bytes(cdr[at..at + 4].try_into().unwrap()) as usize;
     assert_eq!(cdr[..2], [0, 1], "expects little-endian CDR");
     // After the 4-byte encapsulation: stamp (sec, nanosec), then frame_id as a sized string.
-    let stamp = u32_at(4) as i64 * 1_000_000_000 + u32_at(8) as i64;
+    let stamp_sec = i32::from_le_bytes(cdr[4..8].try_into().unwrap()) as i64; // int32 in ROS.
+    let stamp = stamp_sec * 1_000_000_000 + u32_at(8) as i64;
     let length = u32_at(12);
     let frame_id = String::from_utf8_lossy(&cdr[16..16 + length - 1]).into_owned();
     // Then height, width, encoding, is_bigendian, step and the data sequence, 4-byte aligned.
@@ -82,6 +83,7 @@ impl Recorder {
             let (stamp, frame_id, pixels) = read_image(message.bytes());
             let decoded = monotonic_ns();
             assert!(!pixels.is_empty());
+            let frame_id_json = serde_json::to_string(&frame_id).unwrap();
             let digest = Sha256::digest(message.bytes());
             if index < 20 {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
@@ -92,7 +94,7 @@ impl Recorder {
             }
             writeln!(
                 rows,
-                r#"{{"stamp_ns": {stamp}, "frame_id": "{frame_id}", "ingress_ns": {}, "receipt_ns": {receipt}, "decoded_ns": {decoded}, "sent_ns": {}, "loaned": {}, "bytes": {}, "sha256": "{sha}"}}"#,
+                r#"{{"stamp_ns": {stamp}, "frame_id": {frame_id_json}, "ingress_ns": {}, "receipt_ns": {receipt}, "decoded_ns": {decoded}, "sent_ns": {}, "loaned": {}, "bytes": {}, "sha256": "{sha}"}}"#,
                 message.taken_ns,
                 message.sent_ns,
                 message.is_loaned(),

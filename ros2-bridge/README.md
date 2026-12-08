@@ -6,7 +6,7 @@ ROS 2 topics as inputs and outputs of raio nodes, for any message type and any R
   - When a message arrives, the middleware calls back from its own thread, and a task the input runs on the node takes the message. Each message wakes one sleeping thread, the node's.
   - The callback only signals; it never takes. Some middleware (rmw_zenoh) call it while holding a lock that a take needs.
   - Middleware without the callback gets a thread of the input's own instead.
-- **Outputs.** A `RosOutput` publishes serialized messages from the node, at its logical time, without copying them first. Closing an output drops what is still in flight, so a node that publishes just before it stops should call `wait_for_acknowledgements` first.
+- **Outputs.** A `RosOutput` publishes serialized messages from the node, at its logical time, without copying them first. Closing an output drops what is still in flight, so a node that publishes just before it stops should call `wait_for_acknowledgements` first. It returns an error on rmw_zenoh_cpp, which in Jazzy reports success without waiting.
 - **One ROS node per process.** All inputs and outputs of a process share it.
 - **Any message type.** Messages are serialized ROS bytes (CDR), and each type's support is loaded by name, so any installed message type works without generated code.
 - **No copies on input.** ROS takes each message into one of 8 buffers that it reuses, and the node borrows that buffer until it drops the message (`message.bytes()`). If the node holds all 8, for example while messages queue behind a slow task, the next ones are copied until buffers come back.
@@ -42,7 +42,7 @@ Without ROS on the host, build the image in `Dockerfile.build` once, then run `.
 
 ## Checks
 
-The workspace CI has no ROS, so the `ROS 2 bridge` workflow (`.github/workflows/ros2-bridge.yml`) checks this crate in the `ros:jazzy-ros-core` image. It runs when this crate, `core/` or the workspace manifest changes. It checks formatting and Clippy and builds the examples. Then `tests/roundtrip.py` relays 30 images ROS → raio → ROS on Fast DDS, Cyclone DDS and Zenoh. A run fails unless every image comes back intact and in order, lent rather than copied, and acknowledged. To run the same check locally in the test image:
+The workspace CI has no ROS, so the `ROS 2 bridge` workflow (`.github/workflows/ros2-bridge.yml`) checks this crate in the `ros:jazzy-ros-core` image. It runs when this crate, `core/` or the workspace manifest changes. It checks formatting and Clippy and builds the examples. Then `tests/roundtrip.py` relays 30 images ROS → raio → ROS on Fast DDS, Cyclone DDS and Zenoh. A run fails unless every image comes back intact and in order, lent rather than copied, and acknowledged. To run the same check locally, build the examples (`./build-in-container.sh build --examples`), then run it in the test image:
 
 ```bash
 docker run --rm -e RMW_IMPLEMENTATION=rmw_zenoh_cpp -v "$PWD:/b" raio-ros2-test:jazzy \

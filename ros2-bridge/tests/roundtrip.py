@@ -7,7 +7,8 @@ RELAY is the built `ros_relay` example. The middleware is the one RMW_IMPLEMENTA
 rmw_zenoh_cpp the script starts a Zenoh router first. The check fails unless:
 - every image reaches the ROS subscriber, in order, with the pixels it was sent with;
 - the raio node took every image into a lent ROS buffer (no copies);
-- the raio node's output was acknowledged before it stopped.
+- the raio node's output was acknowledged before it stopped, or, on rmw_zenoh_cpp, which cannot
+  report acknowledgements, the node was told so.
 """
 import json
 import os
@@ -45,24 +46,23 @@ def wait_for(condition, what, seconds, spin=None):
 
 
 def main():
-    processes = []
-    if rmw == "rmw_zenoh_cpp":
-        processes.append(subprocess.Popen(["/opt/ros/jazzy/lib/rmw_zenoh_cpp/rmw_zenohd"],
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-        time.sleep(2)
+    processes, node, received = [], None, []
     out = Path(tempfile.mkdtemp()) / "relay"
-    env = dict(os.environ, RELAY_FROM=TOPIC_IN, RELAY_TO=TOPIC_OUT,
-               RELAY_TYPE="sensor_msgs/msg/Image", RELAY_COUNT=str(count), TRACE_OUT=str(out))
-    relay_process = subprocess.Popen([relay], env=env)
-    processes.append(relay_process)
-
-    rclpy.init(args=[])
-    node = rclpy.create_node("raio_ci_roundtrip")
-    received = []
-    node.create_subscription(Image, TOPIC_OUT, lambda m: received.append(
-        (m.header.frame_id, bytes(m.data) == bytes(image(int(m.header.frame_id)).data))), 10)
-    publisher = node.create_publisher(Image, TOPIC_IN, 10)
     try:
+        if rmw == "rmw_zenoh_cpp":
+            processes.append(subprocess.Popen(["/opt/ros/jazzy/lib/rmw_zenoh_cpp/rmw_zenohd"],
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            time.sleep(2)
+        env = dict(os.environ, RELAY_FROM=TOPIC_IN, RELAY_TO=TOPIC_OUT,
+                   RELAY_TYPE="sensor_msgs/msg/Image", RELAY_COUNT=str(count), TRACE_OUT=str(out))
+        relay_process = subprocess.Popen([relay], env=env)
+        processes.append(relay_process)
+
+        rclpy.init(args=[])
+        node = rclpy.create_node("raio_ci_roundtrip")
+        node.create_subscription(Image, TOPIC_OUT, lambda m: received.append(
+            (m.header.frame_id, bytes(m.data) == bytes(image(int(m.header.frame_id)).data))), 10)
+        publisher = node.create_publisher(Image, TOPIC_IN, 10)
         wait_for(lambda: publisher.get_subscription_count() and node.count_publishers(TOPIC_OUT),
                  "the raio node to subscribe and advertise", 30, spin=node)
         time.sleep(0.5)  # Let both ends finish matching before the first image.
@@ -76,8 +76,10 @@ def main():
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=10)
-        node.destroy_node()
-        rclpy.shutdown()
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
     problems = []
     if relay_process.returncode != 0:
@@ -90,11 +92,13 @@ def main():
     hops, acked = [r for r in rows if "receipt_ns" in r], rows[-1].get("acked")
     if sum(r["loaned"] for r in hops) != count:
         problems.append(f"only {sum(r['loaned'] for r in hops)} of {len(hops)} images were lent")
-    if acked != "Ok(true)":
-        problems.append(f"the output was not acknowledged: {acked}")
+    expected_acked = ('Err("the middleware cannot report acknowledgements")'
+                      if rmw == "rmw_zenoh_cpp" else "Ok(true)")
+    if acked != expected_acked:
+        problems.append(f"acknowledgements: expected {expected_acked}, got {acked}")
     if problems:
         raise SystemExit(f"FAIL ({rmw}): " + "; ".join(problems))
-    print(f"OK ({rmw}): {count} images relayed through raio, lent and acknowledged")
+    print(f"OK ({rmw}): {count} images relayed through raio and lent; acknowledgements {acked}")
 
 
 if __name__ == "__main__":

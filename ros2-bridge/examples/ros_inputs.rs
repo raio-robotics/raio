@@ -73,8 +73,8 @@ async fn record(node: &Node, action: &Action<RosMessage>, name: &str, message_ty
             .collect();
         writeln!(
             rows,
-            r#"{{"frame_id": "{}", "ingress_ns": {}, "sent_ns": {}, "receipt_ns": {receipt}, "loaned": {}, "bytes": {}, "sha256": "{sha}"}}"#,
-            frame_id(message.bytes()),
+            r#"{{"frame_id": {}, "ingress_ns": {}, "sent_ns": {}, "receipt_ns": {receipt}, "loaned": {}, "bytes": {}, "sha256": "{sha}"}}"#,
+            serde_json::to_string(frame_id(message.bytes())).unwrap(),
             message.taken_ns,
             message.sent_ns,
             message.is_loaned(),

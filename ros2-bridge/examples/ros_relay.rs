@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use raio::app::{Action, App, Assignment, Builder, Ports, node};
 use raio::node::Node;
+use raio::time::Time;
 use raio_ros2::{Qos, RosInput, RosInputOptions, RosMessage, RosOutput, monotonic_ns};
 
 fn var(name: &str) -> String {
@@ -79,12 +80,23 @@ impl Relay {
             .unwrap();
         }
         input.stop().unwrap();
-        // Closing the output would drop what is still in flight to its subscribers.
-        let acked = output.wait_for_acknowledgements(std::time::Duration::from_secs(5));
-        writeln!(rows, r#"{{"acked": "{acked:?}"}}"#).unwrap();
+        // Closing the output would drop what is still in flight to its subscribers. Wait for up to
+        // 5 s in short steps, so that the node keeps running its other tasks, such as its heartbeat.
+        let mut acked = Ok(false);
+        for _ in 0..50 {
+            acked = output.wait_for_acknowledgements(std::time::Duration::from_millis(100));
+            if !matches!(acked, Ok(false)) {
+                break;
+            }
+            self.node.wait(Time::new(1_000_000)).await;
+        }
+        let acked_json = serde_json::to_string(&format!("{acked:?}")).unwrap();
+        writeln!(rows, r#"{{"acked": {acked_json}}}"#).unwrap();
         std::fs::write(out.join("relay.jsonl"), rows).unwrap();
-        let linger: u64 = std::env::var("RELAY_LINGER_MS").map_or(0, |ms| ms.parse().unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(linger));
+        let linger_ms: i64 = std::env::var("RELAY_LINGER_MS").map_or(0, |ms| ms.parse().unwrap());
+        if linger_ms > 0 {
+            self.node.wait(Time::new(linger_ms * 1_000_000)).await;
+        }
     }
 }
 

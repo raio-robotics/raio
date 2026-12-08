@@ -238,8 +238,9 @@ fn error_text(buffer: &[c_char]) -> String {
 
 impl RosSubscription {
     /// Subscribe to a topic of a type such as `sensor_msgs/msg/Image`.
-    pub fn open(node: &str, topic: &str, message_type: &str, qos: Qos) -> Result<Self, String> {
-        let [node, topic, message_type] = to_c_strings([node, topic, message_type])?;
+    pub fn open(topic: &str, message_type: &str, qos: Qos) -> Result<Self, String> {
+        let [node, topic, message_type] =
+            to_c_strings([&process_node_name(), topic, message_type])?;
         let mut error_buffer = [0 as c_char; ERROR_SIZE];
         // SAFETY: The strings outlive the call; the error buffer has the size passed.
         let subscription_raw = unsafe {
@@ -371,22 +372,48 @@ impl RosMessageSender {
         });
     }
 
-    /// Take and send every message there is, without waiting.
+    /// Take and send up to `TAKE_BATCH_SIZE` messages without waiting, ending early when none is
+    /// left or the input stops. Return true if the batch was full, so more may be waiting.
     ///
     /// # Safety
     ///
     /// No other take of `subscription` may run at the same time.
-    unsafe fn take_and_send_all(
+    unsafe fn take_and_send_batch(
         &self,
         subscription: &Arc<SubscriptionHandle>,
-    ) -> Result<(), String> {
-        // SAFETY: The caller makes this the only take; each scratch slice is copied by `send`
-        // before the next take.
-        while let Some(taken_message) = unsafe { take(subscription, Duration::ZERO) }? {
-            self.send(taken_message);
+        is_stopped: &AtomicBool,
+    ) -> Result<bool, String> {
+        for _ in 0..TAKE_BATCH_SIZE {
+            if is_stopped.load(Ordering::Acquire) {
+                return Ok(false);
+            }
+            // SAFETY: The caller makes this the only take; each scratch slice is copied by `send`
+            // before the next take.
+            match unsafe { take(subscription, Duration::ZERO) }? {
+                Some(taken_message) => self.send(taken_message),
+                None => return Ok(false),
+            }
         }
-        Ok(())
+        Ok(true)
     }
+}
+
+/// How many messages the input's task takes each time the node runs it, before other tasks of the
+/// node run.
+const TAKE_BATCH_SIZE: usize = 8;
+
+/// Return to the node once, asking to run again, so that its other ready tasks run first.
+async fn yield_to_node() {
+    let mut is_yielded = false;
+    std::future::poll_fn(|cx| {
+        if is_yielded {
+            return Poll::Ready(());
+        }
+        is_yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
 }
 
 /// How the middleware's callback tells the input's task on the node that messages arrived.
@@ -416,10 +443,11 @@ impl ArrivalSignal {
     /// Wait until messages arrive (true) or the input stops (false).
     async fn wait_for_messages(&self) -> bool {
         std::future::poll_fn(|cx| {
+            // Register first: a stop after this check finds the waker, one before it is seen here.
+            *self.task_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
             if self.is_stopped.load(Ordering::Acquire) {
                 return Poll::Ready(false);
             }
-            *self.task_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
             match self.is_message_waiting.swap(false, Ordering::AcqRel) {
                 true => Poll::Ready(true),
                 false => Poll::Pending,
@@ -471,8 +499,7 @@ impl RosInput {
         options: RosInputOptions,
         action: ActionHandle<RosMessage>,
     ) -> Result<Self, String> {
-        let subscription =
-            RosSubscription::open(&process_node_name(), topic, message_type, options.qos)?;
+        let subscription = RosSubscription::open(topic, message_type, options.qos)?;
         let message_sender = RosMessageSender {
             action,
             loan: options.loan,
@@ -483,16 +510,28 @@ impl RosInput {
             node.spawn(async move {
                 while arrival_signal.wait_for_messages().await {
                     // SAFETY: No other code takes from this subscription.
-                    if let Err(error) =
-                        unsafe { message_sender.take_and_send_all(&subscription_handle) }
-                    {
-                        // Stop, so that the node sees the action close, and keep the error.
-                        arrival_signal
-                            .first_error
-                            .lock()
-                            .unwrap()
-                            .get_or_insert(error);
-                        break;
+                    let batch_result = unsafe {
+                        message_sender
+                            .take_and_send_batch(&subscription_handle, &arrival_signal.is_stopped)
+                    };
+                    match batch_result {
+                        // More messages may be waiting: take them after the node's other tasks.
+                        Ok(true) => {
+                            arrival_signal
+                                .is_message_waiting
+                                .store(true, Ordering::Release);
+                            yield_to_node().await;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            // Stop, so that the node sees the action close, and keep the error.
+                            arrival_signal
+                                .first_error
+                                .lock()
+                                .unwrap()
+                                .get_or_insert(error);
+                            break;
+                        }
                     }
                 }
             });
@@ -501,7 +540,7 @@ impl RosInput {
             });
         }
         Ok(Self {
-            input_state: Self::start_take_thread(subscription, message_sender),
+            input_state: Self::start_take_thread(subscription, message_sender)?,
         })
     }
 
@@ -537,23 +576,27 @@ impl RosInput {
     fn start_take_thread(
         mut subscription: RosSubscription,
         message_sender: RosMessageSender,
-    ) -> RosInputState {
+    ) -> Result<RosInputState, String> {
         let is_stop_requested = Arc::new(AtomicBool::new(false));
         let thread_is_stop_requested = is_stop_requested.clone();
         let subscription_handle = subscription.0.clone();
-        let take_thread = std::thread::spawn(move || {
-            while !thread_is_stop_requested.load(Ordering::Relaxed) {
-                if let Some(taken_message) = subscription.take(Duration::from_millis(100))? {
-                    message_sender.send(taken_message);
+        let take_thread = std::thread::Builder::new()
+            .name("raio-ros-input".into())
+            .spawn(move || {
+                while !thread_is_stop_requested.load(Ordering::Relaxed) {
+                    if let Some(taken_message) = subscription.take(Duration::from_millis(100))? {
+                        message_sender.send(taken_message);
+                    }
                 }
-            }
-            Ok(())
-        });
-        RosInputState::Thread {
+                Ok(())
+            });
+        let take_thread =
+            take_thread.map_err(|error| format!("cannot start the ROS thread: {error}"))?;
+        Ok(RosInputState::Thread {
             is_stop_requested,
             subscription: subscription_handle,
             take_thread: Some(take_thread),
-        }
+        })
     }
 
     /// True if the middleware calls back, false if a thread of the input's own takes.
@@ -562,6 +605,11 @@ impl RosInput {
     }
 
     /// Stop taking messages and return the first error, if any.
+    ///
+    /// In callback mode the input's task ends when the node next runs it. Called on the node's
+    /// thread, as from a task of the node, no take is in progress, so every error is reported;
+    /// called from another thread, a take that is still running reports its error by closing the
+    /// action instead.
     pub fn stop(mut self) -> Result<(), String> {
         self.stop_taking()
     }
@@ -679,6 +727,9 @@ impl RosOutput {
     /// Wait up to `timeout` until every matched reliable subscription has acknowledged what was
     /// published: true if it has, false on timeout. Closing an output drops what is still in
     /// flight, so a node that publishes just before it stops should wait here first.
+    ///
+    /// Returns an error if the middleware cannot report acknowledgements, as rmw_zenoh_cpp in
+    /// Jazzy cannot: it reports success without waiting.
     pub fn wait_for_acknowledgements(&self, timeout: Duration) -> Result<bool, String> {
         let mut error_buffer = [0 as c_char; ERROR_SIZE];
         let timeout = i64::try_from(timeout.as_nanos()).unwrap_or(i64::MAX);

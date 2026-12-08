@@ -13,6 +13,7 @@ libc = "0.2"
 raio-rs = {path = "../core"}
 
 [dev-dependencies]
+serde_json = "1" # The trace examples write frame ids, which publishers choose, as JSON strings.
 sha2 = "0.10" # The trace example hashes each message, as the profile harness checks.
 
 [build-dependencies]

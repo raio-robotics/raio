@@ -405,6 +405,7 @@ dependencies = [
  "cc",
  "libc",
  "raio-rs",
+ "serde_json",
  "sha2",
 ]
 
