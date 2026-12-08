@@ -1,0 +1,11 @@
+#!/bin/bash
+# Build raio-ros2 in a ROS 2 Jazzy container with a C compiler, using the host's Rust toolchain.
+# The image is ros:jazzy-ros-core plus build-essential (tag raio-ros2-build:jazzy).
+set -eu
+repo=$(cd "$(dirname "$0")/.." && pwd)
+# The container builds offline, so download the locked dependencies on the host first.
+"${CARGO:-$HOME/.cargo/bin/cargo}" fetch --locked --manifest-path "$repo/ros2-bridge/Cargo.toml"
+docker run --rm --user "$(id -u):$(id -g)" --network none \
+    -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e CARGO_NET_OFFLINE=true \
+    -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" -v "$repo:/raio" -w /raio/ros2-bridge \
+    raio-ros2-build:jazzy bash -c 'source /opt/ros/jazzy/setup.bash && /cargo/bin/cargo "$@"' bash "$@"

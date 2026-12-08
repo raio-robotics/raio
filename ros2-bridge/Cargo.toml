@@ -1,0 +1,23 @@
+[package]
+name = "raio-ros2"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/raio-robotics/raio"
+description = "ROS 2 topics as inputs and outputs of raio nodes"
+publish = false # A prototype; it builds only where ROS 2 is installed.
+links = "rcl"
+
+[dependencies]
+libc = "0.2"
+raio-rs = {path = "../core"}
+
+[dev-dependencies]
+serde_json = "1" # The trace examples write frame ids, which publishers choose, as JSON strings.
+sha2 = "0.10" # The trace example hashes each message, as the profile harness checks.
+
+[build-dependencies]
+cc = "1"
+
+# Not a member of the raio workspace, whose CI has no ROS installation.
+[workspace]
