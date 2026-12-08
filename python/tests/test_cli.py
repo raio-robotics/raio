@@ -1,8 +1,10 @@
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -38,12 +40,15 @@ raio.run(camera, detector)
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    """The path of a camera-and-detector app, with a registry of this test's own."""
-    monkeypatch.setenv("RAIO_RUNTIME_DIR", str(tmp_path / "runtime"))
-    path = tmp_path / "pipeline.py"
-    path.write_text(APP)
-    return path
+def app_path(tmp_path, monkeypatch):
+    """The path of a camera-and-detector app, with a runtime directory of this test's own."""
+    # A socket's path has at most 104 bytes on macOS, where tmp_path alone can be longer.
+    runtime_dir = tempfile.mkdtemp(prefix="raio-", dir="/tmp")
+    monkeypatch.setenv("RAIO_RUNTIME_DIR", runtime_dir)
+    app_path = tmp_path / "pipeline.py"
+    app_path.write_text(APP)
+    yield app_path
+    shutil.rmtree(runtime_dir)
 
 
 def raio(*args):
@@ -52,41 +57,39 @@ def raio(*args):
     return subprocess.run(command, capture_output=True, text=True, check=True, timeout=15).stdout
 
 
-def test_graph_describes_a_python_app_without_running_it(app):
-    printed = raio("graph", app)
-    assert "Camera (node 1)\n  output   frame\n  task     capture\n" in printed
-    assert "  reaction detect <- frame\n" in printed
-    assert "  Camera.frame -> Detector.frame after 5ms\n" in printed
-    assert "started" not in printed
-    assert raio("ps").splitlines() == ["PID  NODES  UPTIME  COMMAND"]
-
-
 @pytest.fixture
-def running_app(app):
-    running = subprocess.Popen(
-        [sys.executable, str(app)], stdout=subprocess.DEVNULL, start_new_session=True
+def running_app(app_path):
+    app_process = subprocess.Popen(
+        [sys.executable, str(app_path)], stdout=subprocess.DEVNULL, start_new_session=True
     )
     try:
-        yield running
+        yield app_process
     finally:
-        if running.poll() is None:
-            running.send_signal(signal.SIGINT)
+        if app_process.poll() is None:
+            app_process.send_signal(signal.SIGINT)
             try:
-                running.wait(timeout=2)
+                app_process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                os.killpg(running.pid, signal.SIGKILL)
-                running.wait(timeout=5)
+                os.killpg(app_process.pid, signal.SIGKILL)
+                app_process.wait(timeout=5)
 
 
-def test_a_running_python_app_is_listed_until_stop_ends_it(running_app):
+def test_a_running_python_app_answers_until_shutdown_ends_it(running_app):
     deadline = time.monotonic() + 10
-    while not (apps := json.loads(raio("ps", "--json"))):
-        assert time.monotonic() < deadline, "the app never registered"
+    while not (listed_apps := json.loads(raio("ps", "--json"))):
+        assert time.monotonic() < deadline, "the app never answered"
         time.sleep(0.02)
-    assert apps[0]["pid"] == running_app.pid
-    assert [node["id"] for node in apps[0]["nodes"]] == [1, 2]
-    assert "Detector (node 2)" in raio("graph", running_app.pid)
-    raio("stop", running_app.pid)
-    # The launcher ends as it does on ^C, once its nodes have ended, and leaves the registry.
-    assert running_app.wait(timeout=10) == -signal.SIGINT
+    app_status = listed_apps[0]
+    assert app_status["pid"] == running_app.pid
+    assert [(node["id"], node["name"], node["state"]) for node in app_status["nodes"]] == [
+        (1, "Camera", "running"),
+        (2, "Detector", "running"),
+    ]
+    graph_text = raio("graph", app_status["id"])
+    assert "Camera (node 1)\n  output   frame\n  task     capture\n" in graph_text
+    assert "  reaction detect <- frame\n" in graph_text
+    assert "  Camera.frame -> Detector.frame after 5ms\n" in graph_text
+    assert raio("shutdown", app_status["id"]) == ""
+    # raio.run returns once the nodes have ended, and the program ends as it would after it.
+    assert running_app.wait(timeout=10) == 0
     assert json.loads(raio("ps", "--json")) == []

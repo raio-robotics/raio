@@ -16,7 +16,6 @@ use std::rc::Rc;
 
 use crate::coordinator::{Connection, Graph, Link};
 use crate::diagram::Diagram;
-use crate::introspect;
 pub use crate::node::{ExecutionMode, Node};
 use crate::serializer::Serializer;
 use crate::time::Time;
@@ -96,8 +95,6 @@ impl App {
     }
 
     /// Run this process's node, or launch a process for each node and coordinate them.
-    ///
-    /// When `RAIO_DESCRIBE` names a file, write the app's description there instead and return.
     pub fn run(self) {
         match Assignment::from_args() {
             Some(assignment) => {
@@ -107,16 +104,6 @@ impl App {
             }
             None => {
                 let diagram = self.to_diagram();
-                if let Some(path) = introspect::describe_requested() {
-                    let written = introspect::write_description(&path, &diagram);
-                    written.unwrap_or_else(|error| {
-                        panic!(
-                            "cannot write the description to {}: {error}",
-                            path.display()
-                        )
-                    });
-                    return;
-                }
                 let graph = Graph {
                     nodes: self.nodes.len(),
                     connections: self.connections,

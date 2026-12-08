@@ -67,12 +67,12 @@ $ python hello.py
 hello world
 ```
 
-The `raio` command shows an app's nodes and connections, lists running apps and stops them:
+The `raio` command lists running apps, shows their nodes and connections, and shuts them down:
 
 ```console
-$ raio graph hello.py
 $ raio ps
-$ raio stop <pid>
+$ raio graph <id>
+$ raio shutdown <id>
 ```
 
 ## Learn More

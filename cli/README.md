@@ -1,14 +1,16 @@
 # raio-cli
 
-The `raio` command inspects and controls [raio](https://github.com/raio-robotics/raio) apps,
-whether their nodes are written in Rust or in Python.
+The `raio` command inspects and controls running [raio](https://github.com/raio-robotics/raio)
+apps, whether their nodes are written in Rust or in Python.
 
 ```bash
-raio graph app.py              # nodes, ports, tasks and connections of an app
-raio graph app.py -o app.svg   # its diagram
-raio ps                        # the apps that run on this machine
-raio graph 4242 --json         # the description of a running app
-raio stop 4242                 # shut a running app down, as ^C would
+raio ps                         # the apps that run on this machine, with their ids
+raio graph 3f9a                 # the nodes, ports, tasks and connections of a running app
+raio graph 3f9a -o app.svg      # its diagram
+raio graph 3f9a --json          # its description as JSON
+raio shutdown 3f9a              # shut it down, as ^C would, and wait until it has ended
 ```
 
-Install it with `cargo install raio-cli`. The `raio-py` package installs the same command.
+Each running app answers a small HTTP API on a Unix socket of its own; `--endpoint <socket>`
+asks one directly. Install the command with `cargo install raio-cli`. The `raio-py` package
+installs the same command.

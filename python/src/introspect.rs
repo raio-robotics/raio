@@ -1,61 +1,62 @@
-//! What a Python app tells tools about itself, and the `raio` command that reads it.
-
-use std::path::PathBuf;
+//! What a running Python app tells tools about itself, and the `raio` command that asks.
 
 use pyo3::prelude::*;
-use raio::introspect::{AppEntry, NodeProcess, Registry};
+use raio::introspect::NodeProcess;
 
-use crate::coordinator::PyConnection;
+use crate::coordinator::{Coordinator, PyConnection};
 use crate::diagram::{PyNode, to_diagram};
 
-/// Write the description of an app to a file, for a tool that set `RAIO_DESCRIBE`.
-#[pyfunction]
-fn describe(path: PathBuf, nodes: Vec<PyNode>, connections: Vec<PyConnection>) -> PyResult<()> {
-    let diagram = to_diagram(nodes, connections);
-    Ok(raio::introspect::write_description(path, &diagram)?)
-}
-
-/// An app's entry in the registry of running apps, until `close` or until it is collected.
+/// The API that a running app answers tools on, until `finish` or `close`.
 #[pyclass(module = "raio")]
-struct Registration(Option<raio::introspect::Registration>);
+struct AppServer(Option<raio::introspect::AppServer>);
 
 #[pymethods]
-impl Registration {
-    fn shutdown_requested(&mut self) -> bool {
-        self.0
-            .as_mut()
-            .is_some_and(raio::introspect::Registration::shutdown_requested)
-    }
-
-    fn finish(&mut self) {
-        if let Some(registration) = self.0.take() {
-            registration.finish();
+impl AppServer {
+    /// Record that a node's process has exited, with this code; a negative code is a signal.
+    fn node_exited(&self, node_id: usize, exit_code: i32) {
+        if let Some(app_server) = &self.0 {
+            app_server.node_exited(node_id, (exit_code >= 0).then_some(exit_code));
         }
     }
 
+    /// Answer the requests to shut down, once every node process has exited, and stop serving.
+    fn finish(&mut self) {
+        if let Some(app_server) = self.0.take() {
+            app_server.finish();
+        }
+    }
+
+    /// Stop serving.
     fn close(&mut self) {
         self.0.take();
     }
 }
 
-/// List this process's app in the registry: its coordinator, and the process id of each node by
-/// the node's id. An app that cannot register still runs; it warns instead.
+/// Serve the API of this process's app: its coordinator, its nodes and connections, and the
+/// process id of each node by the node's id. A request to shut down acts as ^C does. An app whose
+/// API cannot be served still runs; it warns instead.
 #[pyfunction]
-fn register_app(
-    coordinator: &str,
+fn serve_app(
+    coordinator: &Coordinator,
     nodes: Vec<PyNode>,
     connections: Vec<PyConnection>,
     processes: Vec<(usize, u32)>,
-) -> Registration {
-    let processes = processes
-        .into_iter()
-        .map(|(id, pid)| NodeProcess { id, pid });
+) -> AppServer {
+    let node_processes: Vec<_> = (processes.into_iter())
+        .map(|(id, pid)| NodeProcess { id, pid })
+        .collect();
     let diagram = to_diagram(nodes, connections);
-    let entry = AppEntry::new(coordinator, processes.collect(), &diagram);
-    let registration = Registry::default().register(entry);
-    let registration =
-        registration.inspect_err(|e| eprintln!("raio: cannot register the app: {e}"));
-    Registration(registration.ok())
+    let coordinator_handle = coordinator.handle.clone();
+    let app_server = raio::introspect::AppServer::start(
+        &coordinator.endpoint,
+        &node_processes,
+        &diagram,
+        move || coordinator_handle.shutdown_now(),
+    );
+    // Tools cannot see an app whose server failed to start, but the app runs the same.
+    let app_server = app_server
+        .inspect_err(|start_error| eprintln!("raio: cannot serve the app's API: {start_error}"));
+    AppServer(app_server.ok())
 }
 
 /// Run the `raio` command with these arguments, the first naming the program; return its exit
@@ -66,8 +67,7 @@ fn cli(py: Python<'_>, args: Vec<String>) -> i32 {
 }
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<Registration>()?;
-    module.add_function(wrap_pyfunction!(describe, module)?)?;
-    module.add_function(wrap_pyfunction!(register_app, module)?)?;
+    module.add_class::<AppServer>()?;
+    module.add_function(wrap_pyfunction!(serve_app, module)?)?;
     module.add_function(wrap_pyfunction!(cli, module)?)
 }

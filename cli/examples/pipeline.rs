@@ -1,5 +1,5 @@
-//! A camera that sends frames to a detector until the app is stopped, for trying the `raio`
-//! command: `raio graph target/debug/examples/pipeline`, or run it and `raio ps`.
+//! A camera that sends frames to a detector until the app is shut down, for trying the `raio`
+//! command: run it, then `raio ps`, `raio graph <id>` and `raio shutdown <id>`.
 
 use raio::app::{App, Builder, InputPort, Node, OutputPort, Ports, node};
 use raio::time::MS;

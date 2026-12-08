@@ -69,8 +69,8 @@
 //! - [`coordinator`] and [`messages`]: the graph of an app, and how its nodes are wired and shut
 //!   down together.
 //! - [`diagram`]: a picture of an app, with its nodes, their tasks, and their connections.
-//! - [`introspect`]: what an app tells tools about itself: its description, and the registry of
-//!   running apps.
+//! - [`introspect`]: what a running app tells tools about itself, through an HTTP API on a
+//!   socket of its own.
 //! - [`runtime`] and [`driver`]: the single-threaded executor under each node, and its I/O and
 //!   timers.
 //!
