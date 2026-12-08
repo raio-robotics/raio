@@ -95,6 +95,9 @@ impl Relay {
         std::fs::write(out.join("relay.jsonl"), rows).unwrap();
         let linger_ms: i64 = std::env::var("RELAY_LINGER_MS").map_or(0, |ms| ms.parse().unwrap());
         if linger_ms > 0 {
+            // The waits for acknowledgements blocked the node without advancing its logical time,
+            // so resume at the current physical time first; the linger then lasts its full length.
+            self.node.await_physical(std::future::ready(())).await;
             self.node.wait(Time::new(linger_ms * 1_000_000)).await;
         }
     }

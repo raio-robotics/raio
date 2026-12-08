@@ -416,6 +416,37 @@ async fn yield_to_node() {
     .await
 }
 
+/// Run `take_and_send_batch` each time messages arrive, until the input stops or a take fails.
+/// After each batch the task returns to the node once, so that the node's other ready tasks run
+/// even while messages keep arriving. A full batch may leave messages waiting, so the task then
+/// takes again without waiting for another arrival.
+async fn take_on_arrival(
+    arrival_signal: &ArrivalSignal,
+    mut take_and_send_batch: impl FnMut() -> Result<bool, String>,
+) {
+    while arrival_signal.wait_for_messages().await {
+        match take_and_send_batch() {
+            Ok(is_batch_full) => {
+                if is_batch_full {
+                    arrival_signal
+                        .is_message_waiting
+                        .store(true, Ordering::Release);
+                }
+                yield_to_node().await;
+            }
+            Err(take_error) => {
+                // Stop, so that the node sees the action close, and keep the error.
+                arrival_signal
+                    .first_error
+                    .lock()
+                    .unwrap()
+                    .get_or_insert(take_error);
+                return;
+            }
+        }
+    }
+}
+
 /// How the middleware's callback tells the input's task on the node that messages arrived.
 ///
 /// The callback must not take: some middleware (rmw_zenoh) calls it while holding the lock that
@@ -508,32 +539,14 @@ impl RosInput {
             let (subscription_handle, arrival_signal) =
                 (subscription.0.clone(), Self::arrival_signal(&subscription));
             node.spawn(async move {
-                while arrival_signal.wait_for_messages().await {
+                take_on_arrival(&arrival_signal, || {
                     // SAFETY: No other code takes from this subscription.
-                    let batch_result = unsafe {
+                    unsafe {
                         message_sender
                             .take_and_send_batch(&subscription_handle, &arrival_signal.is_stopped)
-                    };
-                    match batch_result {
-                        // More messages may be waiting: take them after the node's other tasks.
-                        Ok(true) => {
-                            arrival_signal
-                                .is_message_waiting
-                                .store(true, Ordering::Release);
-                            yield_to_node().await;
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            // Stop, so that the node sees the action close, and keep the error.
-                            arrival_signal
-                                .first_error
-                                .lock()
-                                .unwrap()
-                                .get_or_insert(error);
-                            break;
-                        }
                     }
-                }
+                })
+                .await
             });
             return Ok(Self {
                 input_state: RosInputState::Callback(subscription.0),
@@ -755,5 +768,54 @@ impl Drop for RosOutput {
     fn drop(&mut self) {
         // SAFETY: The handle came from raio_ros_publisher_open, and nothing uses it any more.
         unsafe { raio_ros_publisher_close(self.0) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::pin::pin;
+    use std::task::Context;
+
+    use super::*;
+
+    #[test]
+    fn the_input_task_returns_to_the_node_after_each_batch_while_messages_keep_arriving() {
+        let arrival_signal = ArrivalSignal::default();
+        arrival_signal
+            .is_message_waiting
+            .store(true, Ordering::Release);
+        let batch_count = Cell::new(0);
+        let take_task = take_on_arrival(&arrival_signal, || {
+            batch_count.set(batch_count.get() + 1);
+            assert!(
+                batch_count.get() <= 3,
+                "the task took batch after batch without returning to the node"
+            );
+            // A message arrives while a batch takes fewer than TAKE_BATCH_SIZE messages.
+            arrival_signal
+                .is_message_waiting
+                .store(true, Ordering::Release);
+            Ok(false)
+        });
+        let mut take_task = pin!(take_task);
+        let mut task_context = Context::from_waker(Waker::noop());
+        for expected_batch_count in 1..=3 {
+            assert!(take_task.as_mut().poll(&mut task_context).is_pending());
+            assert_eq!(batch_count.get(), expected_batch_count);
+        }
+    }
+
+    #[test]
+    fn the_input_task_ends_and_keeps_the_error_when_a_take_fails() {
+        let arrival_signal = ArrivalSignal::default();
+        arrival_signal
+            .is_message_waiting
+            .store(true, Ordering::Release);
+        let take_task = take_on_arrival(&arrival_signal, || Err("take failed".to_string()));
+        let mut task_context = Context::from_waker(Waker::noop());
+        assert!(pin!(take_task).poll(&mut task_context).is_ready());
+        let first_error = arrival_signal.first_error.lock().unwrap().clone();
+        assert_eq!(first_error.as_deref(), Some("take failed"));
     }
 }
