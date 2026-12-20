@@ -1,7 +1,7 @@
 mod tests;
 
 use raio::app::{Assignment, Builder, InputPort, Ports, create_node, node, run_node_as};
-use raio::coordinator::{Connection, Failure, Graph, PortId, spawn};
+use raio::coordinator::{self, Connection, CoordinatorHandle, Failure, Graph, PortId};
 use raio::time::Time;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -218,6 +218,21 @@ fn maxwait() {
 }
 
 #[test]
+fn spawn() {
+    let stdout = run_example("spawn");
+    // Each path is for 50ms after the call, and `control` runs every 30ms meanwhile.
+    assert_eq!(
+        stdout,
+        "control at 30ms\n\
+         path to goal 1 at 50ms\n\
+         control at 60ms\n\
+         control at 90ms\n\
+         path to goal 2 at 100ms\n\
+         control at 120ms\n"
+    );
+}
+
+#[test]
 fn serializer() {
     let stdout = run_example("serializer");
     assert_eq!(stdout, "sink received 42\n");
@@ -359,26 +374,28 @@ fn connection(from: (usize, usize), to: (usize, usize)) -> Connection {
 }
 
 /// Start the coordinator of an app with this many nodes and these connections. Return its
-/// thread, and what gives the node with an id its assignment.
+/// thread, its handle, and what gives the node with an id its assignment.
 fn coordinate(
     nodes: usize,
     connections: Vec<Connection>,
 ) -> (
     JoinHandle<Result<(), Failure>>,
+    CoordinatorHandle,
     impl Fn(usize) -> Assignment,
 ) {
     let graph = Graph { nodes, connections };
-    let (coordinator_endpoint, coordinator, _) = spawn(graph, HashMap::new());
+    let (coordinator_endpoint, coordinator, coordinator_handle) =
+        coordinator::spawn(graph, HashMap::new());
     let assign = move |node_id| Assignment {
         node_id,
         coordinator_endpoint: coordinator_endpoint.clone(),
     };
-    (coordinator, assign)
+    (coordinator, coordinator_handle, assign)
 }
 
 /// Run the `node` example and an in-process collector, connected at the collector's `input` port.
 fn launch(input: usize) -> Launched {
-    let (coordinator, assign) = coordinate(2, vec![connection((1, 0), (2, input))]);
+    let (coordinator, _, assign) = coordinate(2, vec![connection((1, 0), (2, input))]);
 
     let example = Command::new(example("node"))
         .arg("hello world")

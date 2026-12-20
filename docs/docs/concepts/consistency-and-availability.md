@@ -38,6 +38,10 @@ A physical connection suits input that should never hold a node back, such as an
 
 An **action** is handled when its value arrives, and nothing waits for it. Like a physical connection, it gives up determinism for its own timestamp, which comes from the wall clock.
 
+## Worker Threads
+
+The result of work on a **worker thread** offers the same choices as a value of a connection. By default the node waits for the result at the timestamp of the call, which is fully consistent. A `return_after` lets the node run ahead of the work by that much, as a delay does. A maxwait limits the wait: the node then handles the timestamp of the result without it, and a result that arrives after that is late. A physical result never holds the node back, and gets its timestamp from the wall clock.
+
 ## Shutdown
 
 The same choice appears when an app shuts down. A **shutdown request** is consistent: every node shuts down at one timestamp, and the nodes run on until that timestamp. An **interrupt** is available: every node shuts down at once, and the nodes stop at different timestamps.

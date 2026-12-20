@@ -4,6 +4,7 @@
 mod action;
 mod builder;
 mod connection;
+mod external_task;
 mod interrupt;
 mod launch;
 mod port;
@@ -22,6 +23,7 @@ use crate::time::Time;
 use crate::transport::{AnyTransport, Transport};
 pub use action::{Action, ActionHandle};
 pub use builder::{Builder, Field, OtherField, PortField, Ports};
+pub use external_task::{ExternalTask, spawn_refusal};
 pub use port::{InputPort, OutputPort};
 pub use raio_macros::{Ports, node};
 pub use reaction::{Trigger, next_event};

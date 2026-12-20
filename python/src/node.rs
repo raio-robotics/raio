@@ -36,7 +36,7 @@ thread_local! {
 pub(crate) fn running() -> PyResult<Rc<RunningNode>> {
     RUNNING
         .with_borrow(|running| running.clone())
-        .ok_or_else(|| PyRuntimeError::new_err("no raio node is running in this process"))
+        .ok_or_else(|| PyRuntimeError::new_err("no raio node is running on this thread"))
 }
 
 impl RunningNode {

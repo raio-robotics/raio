@@ -5,7 +5,7 @@ use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::rc::Rc;
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 
 use super::reaction::Trigger;
 use super::setting::PortSetting;
@@ -35,15 +35,17 @@ pub(crate) struct InputChannel<T> {
     /// Each waiting task has a Resume waker for values and a Physical waker for closure.
     /// The tasks wake in the order they were spawned.
     waiters: RefCell<BTreeMap<TaskId, (Waker, Waker)>>,
-    remote_ent: Cell<Time>,
+    /// The promise of the sender: it sends no value for an earlier timestamp.
+    pub(crate) remote_ent: Cell<Time>,
     /// How long the node waits on the wall clock for the connection's sender before it handles
     /// a timestamp without it; `None` is without limit.
     pub(crate) maxwait: Cell<Option<Time>>,
     /// The timestamp that the connection sent its last value for.
     last_sent_timestamp: Cell<Time>,
-    /// The node's current timestamp: a value is late when the node is at or past the timestamp
-    /// that the value was sent for.
-    handled_timestamp: Cell<Time>,
+    /// The last timestamp at which the node delivered the channel's values: a value is late when
+    /// it was sent for this timestamp or an earlier one. `NEVER` on the channel of a result
+    /// until the first delivery after the call.
+    pub(crate) handled_timestamp: Cell<Time>,
     closed: Cell<bool>,
 }
 
@@ -88,6 +90,12 @@ impl<T> InputChannel<T> {
         self.last_sent_timestamp.set(timestamp);
         let mut queue = self.queue.borrow_mut();
         let handled_timestamp = self.handled_timestamp.get();
+        // The node goes on without a sender only once the sender's maxwait is over.
+        assert!(
+            timestamp > handled_timestamp || is_physical || self.maxwait.get().is_some(),
+            "the node handled {handled_timestamp} before a value for {timestamp} whose sender has \
+             no maxwait"
+        );
         let mut handling_timestamp = match timestamp > handled_timestamp {
             true => timestamp,
             // Every value that waits is late too, and was sent before this one.
@@ -180,44 +188,41 @@ impl<T> InputChannel<T> {
             self.latest_handling_timestamp() <= called_at,
             "latest timestamp is in the future"
         );
-        std::future::poll_fn(move |cx| {
-            if self.latest_handling_timestamp() > called_at {
-                return Poll::Ready(self.latest());
-            };
-            if self.drained() {
-                return Poll::Ready(None);
-            };
-            self.waiters.borrow_mut().insert(
-                Runtime::current_task(cx),
-                (
-                    Runtime::waker(cx, WakeKind::Resume),
-                    Runtime::waker(cx, WakeKind::Physical),
-                ),
-            );
-            Poll::Pending
-        })
+        std::future::poll_fn(move |cx| self.poll_wait(called_at, cx))
+    }
+
+    /// Poll for a value that the node handles after `called_at`, as `wait` does.
+    pub(crate) fn poll_wait(
+        &self,
+        called_at: Time,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<(Ref<'_, T>, Time)>> {
+        if self.latest_handling_timestamp() > called_at {
+            return Poll::Ready(self.latest());
+        };
+        if self.drained() {
+            return Poll::Ready(None);
+        };
+        self.waiters.borrow_mut().insert(
+            Runtime::current_task(cx),
+            (
+                Runtime::waker(cx, WakeKind::Resume),
+                Runtime::waker(cx, WakeKind::Physical),
+            ),
+        );
+        Poll::Pending
     }
 }
 
 impl<T> EventSource for InputChannel<T> {
     fn ent(&self) -> Time {
-        // The earliest timestamp at which the node can handle a value that is yet to arrive.
-        let earliest_arrival = match self.maxwait.get() {
-            // A node that went on without its sender is past the sender's promise. A value that
-            // the sender then sends is late, and the node handles it after its current timestamp.
-            Some(_) => self
-                .remote_ent
-                .get()
-                .max(self.handled_timestamp.get().next_microstep()),
-            None => self.remote_ent.get(),
-        };
-        // ENT is the earlier of the first queued logical value and the upstream promise.
+        // ENT is the earlier of the first queued logical value and the next one to arrive.
         self.queue
             .borrow()
             .iter()
             .find(|(_, input_value)| !input_value.is_physical)
             .map_or(Time::FOREVER, |(handling_timestamp, _)| *handling_timestamp)
-            .min(earliest_arrival)
+            .min(self.earliest_arrival())
     }
 
     fn next_event_timestamp(&self) -> Option<Time> {
@@ -227,11 +232,15 @@ impl<T> EventSource for InputChannel<T> {
             .map(|(first_queued, _)| *first_queued)
     }
 
-    fn remote_ent(&self) -> Time {
-        self.remote_ent.get()
+    fn earliest_arrival(&self) -> Time {
+        // A value that the sender sends for the handled timestamp or an earlier one is late, and
+        // the node handles it after the handled timestamp.
+        self.remote_ent
+            .get()
+            .max(self.handled_timestamp.get().next_microstep())
     }
 
-    fn maxwait(&self) -> Option<Time> {
+    fn maxwait_at(&self, _timestamp: Time) -> Option<Time> {
         self.maxwait.get()
     }
 
@@ -412,17 +421,25 @@ mod tests {
     use super::*;
     use crate::app::Builder;
     use crate::serializer::tests::Decimal;
-    use crate::time::S;
+    use crate::time::{NS, S};
     use crate::transport::tests::Loopback;
 
     fn channel() -> InputChannel<i64> {
         InputChannel::new()
     }
 
+    /// A channel whose sender has a maxwait, so that the node may go on without the sender.
+    fn late_channel() -> InputChannel<i64> {
+        let channel = channel();
+        channel.maxwait.set(Some(Time::ZERO));
+        channel
+    }
+
     #[test]
     fn ent_folds_head_and_remote_bound() {
         let ch = channel();
-        assert_eq!(ch.ent(), Time::ZERO); // Until the upstream sends a promise, ENT starts at zero.
+        // The node is at timestamp zero, so it would handle a value for that timestamp late.
+        assert_eq!(ch.ent(), Time::ZERO.next_microstep());
 
         ch.update_remote_ent(1 * S);
         assert_eq!(ch.ent(), 1 * S);
@@ -512,7 +529,7 @@ mod tests {
 
     #[test]
     fn a_late_value_is_handled_one_microstep_after_the_current_timestamp() {
-        let ch = channel();
+        let ch = late_channel();
         let current_timestamp = (5 * S).next_microstep();
         ch.wake_wakers(current_timestamp);
         ch.push(3 * S, 30, false);
@@ -523,8 +540,16 @@ mod tests {
     }
 
     #[test]
-    fn a_value_sent_for_the_current_timestamp_is_late() {
+    #[should_panic(expected = "the node handled 5s before a value for 3s")]
+    fn a_late_value_of_a_sender_without_a_maxwait_is_a_scheduling_bug() {
         let ch = channel();
+        ch.wake_wakers(5 * S);
+        ch.push(3 * S, 30, false);
+    }
+
+    #[test]
+    fn a_value_sent_for_the_current_timestamp_is_late() {
+        let ch = late_channel();
         ch.wake_wakers(5 * S);
         ch.push(5 * S, 50, false);
         assert_eq!(ch.next_event_timestamp(), Some((5 * S).next_microstep()));
@@ -532,7 +557,7 @@ mod tests {
 
     #[test]
     fn a_late_value_keeps_the_timestamp_that_it_was_sent_for() {
-        let ch = channel();
+        let ch = late_channel();
         ch.wake_wakers(5 * S);
         ch.push(3 * S, 30, false);
 
@@ -562,7 +587,7 @@ mod tests {
 
     #[test]
     fn late_values_are_handled_in_the_order_sent_one_microstep_apart() {
-        let ch = channel();
+        let ch = late_channel();
         ch.wake_wakers(5 * S);
         ch.push(1 * S, 10, false);
         ch.push(2 * S, 20, false);
@@ -575,7 +600,7 @@ mod tests {
 
     #[test]
     fn a_late_value_follows_the_late_values_that_still_wait() {
-        let ch = channel();
+        let ch = late_channel();
         ch.wake_wakers(5 * S);
         ch.push(1 * S, 10, false);
         ch.push(2 * S, 20, false);
@@ -586,7 +611,7 @@ mod tests {
 
     #[test]
     fn a_late_value_at_the_timestamp_of_a_value_that_is_not_late_moves_one_microstep_on() {
-        let ch = channel();
+        let ch = late_channel();
         ch.wake_wakers(5 * S);
         ch.push(1 * S, 10, false);
         ch.push(2 * S, 20, false);
@@ -760,6 +785,22 @@ mod tests {
     }
 
     #[test]
+    fn a_value_that_arrives_after_its_receiver_was_interrupted_is_not_handled() {
+        let rig = Rig::new();
+        let (port, channel) = rig.port();
+        channel.update_remote_ent(1 * NS);
+        rig.scheduler.shut_down_now();
+        rig.settle();
+        assert!(rig.scheduler.now() > 1 * NS); // The node shut down at a wall-clock timestamp.
+
+        // The sender was not interrupted yet. Its value is for a timestamp that the node did
+        // not handle, so the value is not late, though the node shut down after that timestamp.
+        channel.push(1 * NS, 7, false);
+        rig.settle();
+        assert!(port.latest().is_none());
+    }
+
+    #[test]
     fn wait_delivers_after_arrival_and_ends_on_close() {
         let rig = Rig::new();
         let (port, channel) = rig.port();
@@ -767,7 +808,7 @@ mod tests {
         let done = Rc::new(Cell::new(false));
 
         let (out, fin) = (seen.clone(), done.clone());
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             while let Some((value, timestamp)) = port.wait().await {
                 out.borrow_mut().push((*value, timestamp));
             }
@@ -798,7 +839,7 @@ mod tests {
 
         for task in 0..16 {
             let (port, order) = (port.clone(), order.clone());
-            rig.scheduler.spawn(async move {
+            rig.scheduler.spawn_user_task(async move {
                 port.wait().await;
                 order.borrow_mut().push(task);
             });
@@ -819,7 +860,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
 
         let out = seen.clone();
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             if let Some((value, _)) = left.wait().await {
                 out.borrow_mut().push(*value);
             }
@@ -852,7 +893,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
 
         let out = seen.clone();
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             if let Some((value, _)) = left.wait().await {
                 // Both input values must be visible before either waiting task runs.
                 let sibling = right.latest().map(|(v, timestamp)| (*v, timestamp));
@@ -881,7 +922,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
 
         let out = seen.clone();
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             if let Some((value, timestamp)) = right.wait().await {
                 out.borrow_mut().push((*value, timestamp));
             }
@@ -908,7 +949,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(None));
 
         let out = seen.clone();
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             let pending = port.wait();
             // A value may arrive after wait() is called but before its first poll.
             channel.push(1 * S, 7, false);
@@ -929,7 +970,7 @@ mod tests {
         let done = Rc::new(Cell::new(false));
 
         let (out, fin) = (seen.clone(), done.clone());
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             while let Some((value, _)) = port.wait().await {
                 out.borrow_mut().push(*value);
             }
@@ -966,7 +1007,7 @@ mod tests {
         let seen = Rc::new(Cell::new(None));
 
         let (out, scheduler) = (seen.clone(), rig.scheduler.clone());
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             assert!(port.wait().await.is_none());
             out.set(Some((scheduler.now(), scheduler.is_physical.get())));
         });
@@ -988,7 +1029,7 @@ mod tests {
         // An ENT of FOREVER rules out logical values but does not close the input.
         channel.update_remote_ent(Time::FOREVER);
         let fin = done.clone();
-        rig.scheduler.spawn(async move {
+        rig.scheduler.spawn_user_task(async move {
             assert!(port.wait().await.is_none());
             fin.set(true);
         });

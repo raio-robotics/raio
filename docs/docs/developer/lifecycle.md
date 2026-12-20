@@ -21,6 +21,8 @@ Once it runs, a node repeats one step. Its scheduler picks the earliest timestam
 
 A connection with a maxwait limits the wait for its sender: the node goes on once the wall clock has reached the timestamp plus the maxwait. Before it does, it reads the input that has already reached its process, so a value that is there is not late. A node in fast-forward mode waits for its senders without limit.
 
+The result of a spawned future or coroutine is handled like a value of a connection whose sender promised the timestamp of the result. There are two differences. A result may be for the node's current timestamp: before the node finishes a timestamp, it waits there, under the same limit, for each result that is for that timestamp. And the maxwait of a result counts from the timestamp of the result only: once the wall clock has reached that timestamp plus the maxwait, the node does not wait for the result at any timestamp.
+
 The scheduler then runs the tasks and reactions that the events wake, in the order in which they are declared. When none of them can go on, the node sends what its outputs hold, together with a new promise: the earliest timestamp at which it may send again.
 
 A value is late if the node is at or past the timestamp that the value was sent for. The node queues it one microstep after its current timestamp, behind the late values of the same connection that still wait. So that this timestamp is never earlier than a promise, a node that went on without a sender promises nothing later than one microstep after its current timestamp until that sender has caught up.

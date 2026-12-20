@@ -8,6 +8,7 @@ use std::future::Future;
 use std::rc::Rc;
 use std::task::Poll;
 
+use crate::app::ExternalTask;
 use crate::runtime::{Runtime, WakeKind};
 use crate::time::Time;
 pub use scheduler::{EventSink, EventSource, NodeScheduler};
@@ -45,9 +46,29 @@ impl Node {
         self.scheduler.timestamp_complete()
     }
 
-    /// Spawn another user task on this node.
-    pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
-        self.scheduler.spawn(task);
+    /// Run a future on a worker thread of the process, in parallel with the node's tasks. The
+    /// future starts at once. The worker thread only polls it, and provides no runtime of an
+    /// async library. A panic of the future fails the node.
+    ///
+    /// The future and its result are `Send + 'static`, so the future cannot hold a port or the
+    /// `Node`:
+    ///
+    /// ```compile_fail
+    /// fn spawn_with_the_node(node: std::rc::Rc<raio::app::Node>) {
+    ///     let held = node.clone();
+    ///     drop(node.spawn(async move { held.now() }));
+    /// }
+    /// ```
+    pub fn spawn<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> ExternalTask<T> {
+        ExternalTask::start(&self.scheduler, future)
+    }
+
+    /// Start another task of this node, on the node's thread.
+    pub fn spawn_internal(&self, task: impl Future<Output = ()> + 'static) {
+        self.scheduler.spawn_user_task(task);
     }
 
     /// Stop running the node as soon as the current poll returns.

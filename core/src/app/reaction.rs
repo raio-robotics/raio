@@ -54,7 +54,7 @@ mod tests {
         let runs = Runs::default();
 
         let (node, out, clock) = (merge.clone(), runs.clone(), scheduler.clone());
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             while next_event(vec![node.left.trigger(), node.right.trigger()]).await {
                 let (left, right) = (node.left.get(), node.right.get());
                 let values = (left.map(|value| *value), right.map(|value| *value));

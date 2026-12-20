@@ -93,6 +93,12 @@ impl NodeScheduler {
         self.event_sources.borrow_mut().push(source);
     }
 
+    /// Stop waiting for a source and drop the events that it holds.
+    pub(crate) fn remove_source(&self, source: &Rc<impl EventSource>) {
+        let mut sources = self.event_sources.borrow_mut();
+        sources.retain(|kept| !std::ptr::addr_eq(Rc::as_ptr(kept), Rc::as_ptr(source)));
+    }
+
     /// Register an output sink to receive each completed timestamp's frame.
     pub(crate) fn add_sink(&self, sink: Rc<dyn EventSink>) {
         self.event_sinks.borrow_mut().push(sink);
@@ -104,8 +110,8 @@ impl NodeScheduler {
     }
 
     /// Spawn a user task and track it for node shutdown.
-    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + 'static) -> TaskId {
-        let task = self.runtime.spawn(task);
+    pub(crate) fn spawn_user_task(&self, task: impl Future<Output = ()> + 'static) -> TaskId {
+        let task = self.runtime.spawn_user_task(task);
         self.user_tasks.borrow_mut().push(task);
         task
     }

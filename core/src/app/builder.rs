@@ -25,8 +25,8 @@ pub struct Builder {
     /// Each input port needs exactly one upstream connection.
     pub(crate) inputs: Vec<Rc<dyn AnyInput>>,
     pub(crate) outputs: Vec<Rc<dyn AnyOutput>>,
-    /// Internal tasks that forward action values into input channels.
-    pub(crate) internal_tasks: Vec<BoxFuture<()>>,
+    /// System tasks that forward action values into input channels.
+    pub(crate) system_tasks: Vec<BoxFuture<()>>,
 }
 
 impl Builder {
@@ -37,7 +37,7 @@ impl Builder {
             ports: Vec::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
-            internal_tasks: Vec::new(),
+            system_tasks: Vec::new(),
         }
     }
 
@@ -65,7 +65,7 @@ impl Builder {
         self.scheduler.add_source(channel.clone());
         let (sender, mut receiver) = unbounded::<T>();
         let (action_channel, scheduler) = (channel.clone(), self.scheduler.clone());
-        self.internal_tasks.push(Box::pin(async move {
+        self.system_tasks.push(Box::pin(async move {
             while let Some(value) = receiver.next().await {
                 action_channel.push_physical(scheduler.mint_physical_timestamp(), value);
             }

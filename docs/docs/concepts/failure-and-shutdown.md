@@ -21,7 +21,7 @@ In each case, every node that has a shutdown method runs it once.
 
 The coordinator has to know that each node is alive. A running node sends it a **heartbeat** twice a second. A node whose process exits with an error has failed, and so has a node from which the coordinator has not heard for five seconds.
 
-It follows that nothing in a node may block its thread for that long: not a task, a reaction, or its shutdown method. Blocking work belongs in a thread that reports through an action.
+It follows that nothing in a node may block its thread for that long: not a task, a reaction, or its shutdown method. Blocking work belongs on a [worker thread](../tutorial/worker-threads.md), or in a thread that reports through an action. In Python this holds for work that releases the interpreter lock while it blocks, as waiting and I/O do: a call that holds the lock on any thread of the process [blocks the node's thread](../tutorial/worker-threads.md#the-interpreter-lock) too.
 
 ## Failure
 
