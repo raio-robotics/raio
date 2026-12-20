@@ -57,13 +57,13 @@ impl<T> Action<T> {
         self.channel.latest()
     }
 
-    /// True once the action has closed and delivered every value.
+    /// True once the action has closed: the node has handled every value, and after them the
+    /// closing, which has a timestamp of its own.
     pub fn closed(&self) -> bool {
-        self.channel.drained()
+        self.channel.closed.get()
     }
 
-    /// Wait for a value after this call's timestamp; return `None` when the action closes and
-    /// drains.
+    /// Wait for a value after this call's timestamp; return `None` once the action has closed.
     pub fn wait(&self) -> impl Future<Output = Option<(Ref<'_, T>, Time)>> + Unpin {
         self.channel.wait(self.scheduler.now())
     }

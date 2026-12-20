@@ -26,6 +26,14 @@ impl Time {
         }
     }
 
+    /// The timestamp `microstep` microsteps after `nanos`. NEVER and FOREVER have no microsteps.
+    pub fn with_microstep(nanos: i64, microstep: u32) -> Self {
+        match nanos == i64::MIN || nanos == i64::MAX {
+            true => Time::new(nanos),
+            false => Time { nanos, microstep },
+        }
+    }
+
     pub fn nanos(&self) -> i64 {
         self.nanos
     }
@@ -182,6 +190,15 @@ mod tests {
         assert!(timestamp.next_microstep() < timestamp.next_microstep().next_microstep());
         // Nanoseconds take precedence over microsteps.
         assert!(timestamp.next_microstep() < 1 * S + NS);
+    }
+
+    #[test]
+    fn a_timestamp_with_a_microstep_follows_its_nanosecond_and_forever_has_none() {
+        assert_eq!(Time::with_microstep(5, 0), Time::new(5));
+        let after_two_microsteps = Time::new(5).next_microstep().next_microstep();
+        assert_eq!(Time::with_microstep(5, 2), after_two_microsteps);
+        assert_eq!(Time::with_microstep(i64::MAX, 2), Time::FOREVER);
+        assert_eq!(Time::with_microstep(i64::MIN, 2), Time::NEVER);
     }
 
     #[test]

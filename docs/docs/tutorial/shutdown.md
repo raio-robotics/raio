@@ -193,7 +193,7 @@ Both nodes shut down at `(3ms, 1)`. A timestamp is a time and a **microstep**, a
 
 ## Interrupt
 
-When the user presses Ctrl-C, every node runs its shutdown method at once. The nodes then stop at different timestamps. A second Ctrl-C ends nodes that are still shutting down.
+When the user presses Ctrl-C, every node runs its shutdown method at once. The nodes then stop at different timestamps. A node shuts down at the time of its wall clock, or at the timestamp of its next event if that is earlier: a value that it holds while it waits for another sender, or a timer that has not run. It does not handle that event. A second Ctrl-C ends nodes that are still shutting down.
 
 ## Failure
 

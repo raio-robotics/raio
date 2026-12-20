@@ -20,7 +20,7 @@ Each node listens on `127.0.0.1`, so the nodes of an app currently run on one ma
 
 ## Crates
 
-The repository is one Cargo workspace with three crates. `raio-rs`, in `core`, is the runtime and the Rust API. `raio-macros`, in `core/macros`, holds the `Ports` derive macro and the `#[node]` attribute, which Rust requires to be in a crate of their own. `raio-py`, in `python`, is the Python binding.
+The repository is one Cargo workspace with five crates. `raio-rs`, in `core`, is the runtime and the Rust API. `raio-macros`, in `core/macros`, holds the `Ports` derive macro and the `#[node]` attribute, which Rust requires to be in a crate of their own. `raio-py`, in `python`, is the Python binding. `raio-record-rs`, in `record`, and `raio-record-py`, in `record/python`, are the [plugin](plugins.md) that records and replays a node, for Rust and for Python. They depend on Raio, and Raio does not depend on them.
 
 ## Modules of the Core
 
@@ -37,6 +37,7 @@ The core is divided into these modules:
 | `runtime` | The single-threaded executor under each node. |
 | `driver` | The executor's I/O and timers. |
 | `worker_threads` | The threads of a process that run spawned futures. |
+| `plugin` | The hooks at which a plugin observes or supplies the events of a node. |
 | `diagram` | Draws an app. |
 
 ## One Thread per Node

@@ -8,9 +8,11 @@ use std::rc::Rc;
 
 use super::builder::{Builder, Ports};
 use super::connection::connect_node;
+use super::supply::start_plugins;
 use crate::coordinator::Link;
 use crate::diagram::{DiagramNode, DiagramTask};
 use crate::node::{NodeId, NodeScheduler};
+use crate::plugin::Plugin;
 use crate::runtime::{BoxFuture, Runtime};
 
 type Run = Box<dyn FnOnce(Link)>;
@@ -137,7 +139,16 @@ impl Assignment {
 /// A node that is built and not yet running.
 pub struct CreatedNode<N> {
     node: Rc<N>,
+    scheduler: Rc<NodeScheduler>,
     pub(super) runner: Runner,
+}
+
+impl<N> CreatedNode<N> {
+    /// Add a plugin to the node, such as a recorder. The node calls the hooks of its plugins
+    /// in the order in which they were added.
+    pub fn plugin(&self, plugin: impl Plugin + 'static) {
+        self.scheduler.plugins.borrow_mut().push(Box::new(plugin));
+    }
 }
 
 impl<N> Deref for CreatedNode<N> {
@@ -201,14 +212,18 @@ impl<N: 'static> CreatedNode<N> {
         });
         let diagram = DiagramNode {
             name: short(std::any::type_name::<N>()),
-            ports,
+            ports: ports.clone(),
             tasks: shown.collect(),
         };
         let stopping = node.clone();
         *scheduler.shutdown_function.borrow_mut() = Some(Box::new(move || shutdown(&stopping)));
         let running = node.clone();
+        let node_scheduler = scheduler.clone();
         // Wire the node through the coordinator and run it until it finishes.
         let run = move |link: Link| {
+            if !scheduler.plugins.borrow().is_empty() {
+                start_plugins(&scheduler, &ports, &builder.any_ports);
+            }
             for task in builder.system_tasks {
                 runtime.spawn_system_task(task);
             }
@@ -222,9 +237,13 @@ impl<N: 'static> CreatedNode<N> {
                 .map(|task| (task.start)(running.clone()))
                 .collect();
             scheduler.run(frame_transfer, tasks);
+            for plugin in scheduler.plugins.borrow_mut().iter_mut() {
+                plugin.on_end();
+            }
         };
         Self {
             node,
+            scheduler: node_scheduler,
             runner: Runner {
                 run: Rc::new(RefCell::new(Some(Box::new(run)))),
                 diagram,

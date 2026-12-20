@@ -47,6 +47,11 @@ jobs:
       - name: Python tests
         working-directory: python
         run: python -m pytest tests/ -q
+      - name: Install the Python package of raio_record
+        run: pip install -e ./record/python
+      - name: Python tests of raio_record
+        working-directory: record/python
+        run: python -m pytest tests/ -q
 
   docs:
     runs-on: ubuntu-latest

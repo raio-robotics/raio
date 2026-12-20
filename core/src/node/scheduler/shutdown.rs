@@ -48,6 +48,15 @@ impl NodeScheduler {
         request.as_ref().expect("the node has no coordinator")(delay);
     }
 
+    /// Ask the coordinator to shut down the app, for a node that shuts down at `timestamp`,
+    /// which a plugin supplied. The node stays before the timestamp until the coordinator has
+    /// the node's offer of it and names the timestamp at which the other nodes shut down.
+    pub(crate) fn request_shutdown_at(&self, timestamp: Time) {
+        self.shutdown.set(Stage::Held(timestamp));
+        let request = self.shutdown_request.borrow();
+        request.as_ref().expect("the node has no coordinator")(Time::ZERO.next_microstep());
+    }
+
     /// Offer to shut down `delay` after the current timestamp, and stay before the offer until
     /// told.
     pub(crate) fn offer_shutdown(&self, delay: Time) -> Time {
@@ -66,7 +75,8 @@ impl NodeScheduler {
         self.shutdown.set(Stage::At(timestamp));
     }
 
-    /// Shut down as soon as the current timestamp is complete, whatever the node has queued.
+    /// Shut down as soon as the current timestamp is complete, without handling what the node
+    /// has queued.
     pub(crate) fn shut_down_now(&self) {
         if self.shutdown.get() != Stage::Done {
             self.shutdown.set(Stage::Now);
@@ -84,6 +94,11 @@ impl NodeScheduler {
         self.now.set(timestamp);
         self.timestamp_complete.set(false);
         self.is_physical.set(is_physical);
+        // The plugins know the shutdown that one of them supplied. A node that finished on its
+        // own shut down then, and calls no hook now.
+        if self.supplied_shutdown_timestamp() != Some(timestamp) {
+            self.call_plugins(|plugin| plugin.on_shutdown(timestamp));
+        }
         self.finish();
         self.shutdown.set(Stage::Done);
     }
@@ -91,6 +106,7 @@ impl NodeScheduler {
     /// Run the shutdown function if it has not run, send any unsent final frame with
     /// ENT = FOREVER, then close the output sinks.
     pub(super) fn finish(&self) {
+        self.has_finished.set(true);
         let function = self.shutdown_function.borrow_mut().take();
         if let Some(function) = function {
             function();
@@ -234,6 +250,39 @@ mod tests {
         scheduler.run_until_idle();
         assert!(!woke.get()); // No task runs after the shutdown.
         assert_eq!(scheduler.now(), timestamp);
+    }
+
+    #[test]
+    fn an_interrupted_node_shuts_down_at_its_next_event_if_that_is_before_its_wall_clock() {
+        let scheduler = NodeScheduler::realtime(1 * S);
+        let sink = RecordingSink::new();
+        scheduler.add_sink(sink.clone());
+        // The node waits for a sender that may still send for 1ms, and so handles neither the
+        // value that it holds for 3ms nor its timer at 2ms.
+        scheduler.add_source(FixedSource::new(1 * MS, false));
+        scheduler.add_source(FixedSource::new(3 * MS, true));
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        let woke = Rc::new(Cell::new(false));
+        let stopped = Rc::new(Cell::new(None));
+        let (out, clock) = (stopped.clone(), scheduler.clone());
+        *scheduler.shutdown_function.borrow_mut() =
+            Some(Box::new(move || out.set(Some(clock.now()))));
+        let out = woke.clone();
+        scheduler.spawn_user_task(async move {
+            node.wait(2 * MS).await;
+            out.set(true);
+        });
+        scheduler.run_until_idle();
+        assert_eq!(scheduler.now(), Time::ZERO);
+
+        scheduler.shut_down_now();
+        scheduler.run_until_idle();
+        // The node shuts down at the timestamp of the timer, and the timer does not run.
+        assert_eq!(stopped.get(), Some(2 * MS));
+        assert_eq!(*sink.sent.borrow(), vec![(2 * MS, Time::FOREVER, true)]);
+        assert!(!woke.get());
     }
 
     #[test]

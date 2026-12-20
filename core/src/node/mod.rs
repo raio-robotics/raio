@@ -10,7 +10,9 @@ use std::task::Poll;
 
 use crate::app::ExternalTask;
 use crate::runtime::{Runtime, WakeKind};
+use crate::serializer::Payload;
 use crate::time::Time;
+pub(crate) use scheduler::SuppliedEvents;
 pub use scheduler::{EventSink, EventSource, NodeScheduler};
 
 /// Identifies a process of an app. The coordinator is 0, and the nodes count from 1 in the order
@@ -59,7 +61,7 @@ impl Node {
     ///     drop(node.spawn(async move { held.now() }));
     /// }
     /// ```
-    pub fn spawn<T: Send + 'static>(
+    pub fn spawn<T: Payload + Send>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> ExternalTask<T> {

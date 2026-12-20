@@ -73,8 +73,8 @@ mod tests {
         left.push(2 * MS, 2, false);
         right.push(2 * MS, 20, false);
         right.push(3 * MS, 30, false);
-        left.close();
-        right.close();
+        left.close(0, &scheduler);
+        right.close(1, &scheduler);
         scheduler.run_until_idle();
         assert_eq!(
             *runs.borrow(),
@@ -89,8 +89,8 @@ mod tests {
     #[test]
     fn a_port_that_closed_does_not_hide_the_value_of_another() {
         let (scheduler, merge, runs) = react();
-        // The closed port and the value are found by the same poll of the reaction.
-        merge.left.channel.close();
+        // The closing and the value have one timestamp, so one poll of the reaction finds both.
+        merge.left.channel.close_at(NS, true);
         merge.right.channel.push(NS, 7, false);
         merge.right.channel.update_remote_ent(1 * MS);
         scheduler.run_until_idle();

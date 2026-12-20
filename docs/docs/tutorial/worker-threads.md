@@ -450,7 +450,15 @@ A node that shuts down or fails cancels the coroutines that still run, each in i
 </Python>
 <Rust>
 
-The future and its result are `Send + 'static`, so the future cannot hold a port or the `Node`: it takes what it needs by `move` and returns what it produces.
+The future is `Send + 'static`, so it cannot hold a port or the `Node`: it takes what it needs by `move` and returns what it produces. Its result is `Send` and a `Payload` type, as the value of a port is: every type that implements serde's `Serialize` and `Deserialize` is one. The result is serialized only for a [plugin](recording.md) of the node, such as a recorder.
+
+A `Result` is a `Payload` type only if its error is one. An error that cannot be serialized, such as `std::io::Error`, is therefore returned as its text:
+
+```rust
+let reading = self.node.spawn(async move {
+    std::fs::read_to_string(path).map_err(|error| error.to_string())
+});
+```
 
 The worker thread only polls the future. It provides no runtime of an async library such as Tokio: a future that needs one creates it.
 

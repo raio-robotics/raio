@@ -20,7 +20,8 @@ pub trait Serializer<T> {
     fn deserialize(&self, bytes: &[u8]) -> T;
 }
 
-/// A type that ports can carry; it names the serializer its ports start with.
+/// A type that a port or an action carries, or that a spawned future returns. It names the
+/// serializer that its ports start with, and that serializes it for the plugins of a node.
 pub trait Payload: Sized + 'static {
     fn default_serializer() -> Rc<dyn Serializer<Self>>;
 }

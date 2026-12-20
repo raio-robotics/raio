@@ -11,6 +11,7 @@ mod port;
 mod reaction;
 mod run;
 mod setting;
+mod supply;
 
 use std::path::Path;
 use std::rc::Rc;

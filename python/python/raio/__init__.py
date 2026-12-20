@@ -8,6 +8,7 @@ process until all of them finish. `raio.diagram` draws the nodes and their conne
 from ._py.app import connect, diagram, run
 from ._py.combinators import timeout
 from ._py.node import Node, RustNode, reaction, task
+from ._py.plugin import Plugin, PluginPort
 from ._py.ports import Action, InputPort, OutputPort
 from ._py.serializers import MessagePack, Serializer
 from ._rs.core import (
@@ -18,6 +19,7 @@ from ._rs.core import (
     SECOND,
     US,
     Closed,
+    PluginNode,
     S,
     Task,
     Time,
@@ -34,8 +36,8 @@ from ._rs.core import (
 )
 
 __all__ = [
-    "Action", "Closed", "InputPort", "MessagePack", "Node", "OutputPort", "RustNode", "Serializer",
-    "Task", "Time",
+    "Action", "Closed", "InputPort", "MessagePack", "Node", "OutputPort", "Plugin", "PluginNode",
+    "PluginPort", "RustNode", "Serializer", "Task", "Time",
     "NS", "US", "MS", "S", "SECOND", "MINUTE", "HOUR",
     "connect", "diagram", "gather", "now", "physical_now", "reaction", "request_shutdown",
     "request_shutdown_after", "run", "select", "spawn", "spawn_internal", "task", "timeout",

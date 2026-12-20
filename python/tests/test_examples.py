@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
-NAMES = ["action", "hello", "join", "maxwait", "mixed", "physical", "ping_pong", "reaction"]
-NAMES += ["same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
+NAMES = ["action", "hello", "join", "maxwait", "mixed", "physical", "ping_pong", "plugin"]
+NAMES += ["reaction", "same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
 
 
 def run_example(name):
@@ -71,6 +71,14 @@ def test_physical(finished):
 def test_ping_pong(finished):
     # Each trip around the loop takes the delay of the connection back.
     assert printed(finished, "ping_pong") == [f"ping got {i} at {i}1ms" for i in (1, 2, 3)]
+
+
+def test_plugin(finished):
+    assert printed(finished, "plugin") == [
+        "sink received 'hello'",
+        "sink received 'hello world'",
+        "inp got 46 bytes",
+    ]
 
 
 def test_reaction(finished):

@@ -51,22 +51,26 @@ fn make_frame<T>(
 }
 
 /// Queue the frame's value and update the input's ENT. A physical connection keeps neither of
-/// the frame's times; any other connection keeps both.
+/// the frame's times; any other connection keeps both. `port` is the position of the input.
 fn deliver<T>(
     serializer: &dyn Serializer<T>,
     channel: &InputChannel<T>,
+    port: usize,
     scheduler: &NodeScheduler,
     upstream: Upstream,
     message: Frame,
 ) {
     if let Some(bytes) = message.value {
         let value = serializer.deserialize(&bytes);
-        if upstream.physical {
+        let (timestamp, value_timestamp) = if upstream.physical {
             // The value gets its timestamp from this node's clock, as an action's does.
-            channel.push_physical(scheduler.mint_physical_timestamp(), value);
+            let timestamp = channel.push_physical(scheduler.mint_physical_timestamp(), value);
+            (timestamp, timestamp)
         } else {
-            channel.push(message.timestamp, value, message.physical);
-        }
+            let timestamp = channel.push(message.timestamp, value, message.physical);
+            (timestamp, message.timestamp)
+        };
+        scheduler.call_plugins(|plugin| plugin.on_input(port, timestamp, value_timestamp, &bytes));
     }
     if !upstream.physical {
         channel.update_remote_ent(message.ent);
@@ -87,18 +91,33 @@ impl<T: 'static> AnyInput for (Rc<InputChannel<T>>, Rc<PortSetting<T>>) {
                 transport: transport_name,
                 endpoint,
             };
+            let port = setting.id.port_id;
             let receive: Receive = Box::new(move |upstream| {
+                if scheduler.supplied_events.borrow().is_some() {
+                    // A plugin supplies the values of the input: the node does not wait for
+                    // the sender, and drops what the sender sends.
+                    channel.update_remote_ent(Time::FOREVER);
+                    return accept(Box::new(|_| {}));
+                }
                 // The input can go this far before its sender's first frame.
                 channel.update_remote_ent(upstream.ent);
                 channel.maxwait.set(upstream.maxwait);
                 Box::pin(async move {
                     let input = channel.clone();
+                    let node_scheduler = scheduler.clone();
                     accept(Box::new(move |bytes| {
                         let message: Frame = BincodeSerializer.deserialize(&bytes);
-                        deliver(&*serializer, &input, &scheduler, upstream, message);
+                        deliver(
+                            &*serializer,
+                            &input,
+                            port,
+                            &node_scheduler,
+                            upstream,
+                            message,
+                        );
                     }))
                     .await;
-                    channel.close();
+                    channel.close(port, &scheduler);
                 })
             });
             (info, receive)
@@ -222,6 +241,7 @@ mod tests {
         deliver(
             &BincodeSerializer,
             channel,
+            0,
             scheduler,
             LOGICAL_UPSTREAM,
             message,
@@ -310,7 +330,14 @@ mod tests {
             false,
             Some(&7),
         );
-        deliver(&BincodeSerializer, &channel, &scheduler, upstream, message);
+        deliver(
+            &BincodeSerializer,
+            &channel,
+            0,
+            &scheduler,
+            upstream,
+            message,
+        );
         // This node is ahead of the wall clock, so its clock gives the timestamp after its own.
         let after_now = (5 * S).next_microstep();
         assert_eq!(channel.next_event_timestamp(), Some(after_now));

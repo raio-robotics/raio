@@ -14,11 +14,13 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use raio::app::spawn_refusal;
 use raio::runtime::{Runtime, TaskId, WakeKind};
+use raio::serializer::{Payload, Serializer};
 use raio::time::Time;
 
 use crate::awaitable::{Awaitable, Outcome, PyFuture, to_future};
 use crate::node::{RunningNode, running};
 use crate::ports::Closed;
+use crate::serializer::{PickleSerializer, PyValue};
 use crate::time::PyTime;
 
 /// The number of coroutines that the nodes of this process spawned on worker threads and whose
@@ -128,6 +130,67 @@ pub(crate) fn spawn_task(running: &Rc<RunningNode>, future: PyFuture) -> Task {
     task
 }
 
+/// What a spawned coroutine returned, or the error that it raised.
+struct SpawnOutcome(Outcome);
+
+impl Payload for SpawnOutcome {
+    fn default_serializer() -> Rc<dyn Serializer<Self>> {
+        Rc::new(SpawnOutcomeSerializer)
+    }
+}
+
+/// Pickles an outcome as a pair: whether the coroutine returned, and its result or its error.
+/// An error keeps its type and its arguments, and loses its traceback.
+struct SpawnOutcomeSerializer;
+
+const OUTCOME_PICKLE: PickleSerializer = PickleSerializer {
+    value_kind: "the result of a spawned coroutine",
+};
+
+impl Serializer<SpawnOutcome> for SpawnOutcomeSerializer {
+    fn name(&self) -> &str {
+        "pickle"
+    }
+
+    fn serialize(&self, outcome: &SpawnOutcome) -> Vec<u8> {
+        Python::attach(|py| {
+            let pair = match &outcome.0 {
+                Ok(result) => (true, result.clone_ref(py)),
+                Err(error) => (false, error.value(py).clone().unbind().into_any()),
+            };
+            let pair = pair.into_pyobject(py).unwrap();
+            OUTCOME_PICKLE.serialize(&PyValue(pair.into_any().unbind()))
+        })
+    }
+
+    fn deserialize(&self, bytes: &[u8]) -> SpawnOutcome {
+        Python::attach(|py| {
+            let pair = OUTCOME_PICKLE.deserialize(bytes).0;
+            let (has_returned, value): (bool, Bound<'_, PyAny>) = pair.extract(py).unwrap();
+            SpawnOutcome(match has_returned {
+                true => Ok(value.unbind()),
+                false => Err(PyErr::from_value(value)),
+            })
+        })
+    }
+}
+
+/// A coroutine that `spawn` gave to a worker thread, until the thread has finished with it.
+struct WorkerCoroutine(Option<Py<PyAny>>);
+
+impl Drop for WorkerCoroutine {
+    fn drop(&mut self) {
+        // A coroutine that did not run, because a plugin supplies its result, is closed:
+        // Python warns of a coroutine that was never awaited and not closed.
+        if let Some(coroutine) = self.0.take() {
+            let closed = Python::attach(|py| coroutine.call_method0(py, "close"));
+            closed.expect("a coroutine that has not started closes without an error");
+        }
+        *UNFINISHED_COROUTINE_COUNT.lock().unwrap() -= 1;
+        COROUTINE_FINISHED.notify_all();
+    }
+}
+
 /// Run a coroutine on a worker thread, in an asyncio event loop of its own, in parallel with the
 /// tasks of this node.
 ///
@@ -166,8 +229,9 @@ fn spawn(
         }
     }
     *UNFINISHED_COROUTINE_COUNT.lock().unwrap() += 1;
-    let coroutine = coroutine.clone().unbind();
+    let mut worker_coroutine = WorkerCoroutine(Some(coroutine.clone().unbind()));
     let mut external_task = running.node.spawn(async move {
+        let coroutine = worker_coroutine.0.take().expect("a future runs once");
         let outcome = Python::attach(|py| {
             let worker_coroutines = py.import("raio._py.worker_coroutines")?;
             Ok(worker_coroutines
@@ -175,9 +239,8 @@ fn spawn(
                 .unbind())
         });
         // The thread has released the interpreter and does not use it again for this coroutine.
-        *UNFINISHED_COROUTINE_COUNT.lock().unwrap() -= 1;
-        COROUTINE_FINISHED.notify_all();
-        outcome
+        drop(worker_coroutine);
+        SpawnOutcome(outcome)
     });
     if let Some(return_after) = return_after {
         external_task = external_task.return_after(return_after.0);
@@ -188,7 +251,8 @@ fn spawn(
     if physical {
         external_task = external_task.physical();
     }
-    Ok(spawn_task(&running, Box::pin(external_task)))
+    let outcome = async move { external_task.await.0 };
+    Ok(spawn_task(&running, Box::pin(outcome)))
 }
 
 /// Start a coroutine as another task of this node, on the node's thread.

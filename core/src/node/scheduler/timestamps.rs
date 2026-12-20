@@ -55,14 +55,20 @@ impl NodeScheduler {
             .unwrap_or(Time::FOREVER)
     }
 
+    /// Return the timestamp of the earliest event that the node has still to handle: a value,
+    /// a result, a closing, a timer or a task that a future of another runtime woke.
+    pub(super) fn next_event_timestamp(&self) -> Option<Time> {
+        let sources = self.event_sources.borrow();
+        let timestamps = sources
+            .iter()
+            .filter_map(|source| source.next_event_timestamp());
+        timestamps.min()
+    }
+
     /// Return the node's earliest event, once each sender has either promised a later timestamp
     /// or has a maxwait. `None` if the node has no event or waits for a sender without limit.
     pub(super) fn next_timestamp(&self) -> Option<TimestampLimit> {
-        let sources = self.event_sources.borrow();
-        let queued = sources
-            .iter()
-            .filter_map(|source| source.next_event_timestamp())
-            .min();
+        let queued = self.next_event_timestamp();
         let timestamp = self.shutdown.get().next_timestamp(queued)?;
         if timestamp <= self.now() {
             return None;
@@ -651,7 +657,7 @@ mod tests {
             scheduler: scheduler.clone(),
         };
         let (release_sender, release_receiver) = oneshot::channel::<()>();
-        let external_task = node.spawn(async move { release_receiver.await.unwrap_err() });
+        let external_task = node.spawn(async move { release_receiver.await.unwrap_or(()) });
         let _external_task = external_task.return_after(50 * MS).maxwait(20 * MS);
         let maxwait_at = |timestamp| scheduler.wait_limit(timestamp).unwrap().maxwait;
         // The node handles a timestamp before the one of the result without a wait.

@@ -30,6 +30,13 @@ repos:
         types_or: [rust, python]
         pass_filenames: false
         stages: [pre-push]
+      - id: pytest-record
+        name: pytest (raio_record)
+        entry: bash -c 'cd record/python && maturin develop --quiet && python -m pytest tests/ -q'
+        language: system
+        types_or: [rust, python]
+        pass_filenames: false
+        stages: [pre-push]
 
   - repo: https://github.com/commitizen-tools/commitizen
     rev: v4.9.1

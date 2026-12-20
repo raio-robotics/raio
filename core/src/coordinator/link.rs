@@ -58,6 +58,12 @@ impl Link {
             let request = NodeMessage::RequestShutdown(delay);
             requests.unbounded_send(request).unwrap();
         }));
+        // A node that a plugin shuts down keeps the timestamp that the plugin supplied: it asks
+        // for the shutdown of the app when it starts, offers that timestamp, and takes no other.
+        let supplied_timestamp = scheduler.supplied_shutdown_timestamp();
+        if let Some(timestamp) = supplied_timestamp {
+            scheduler.request_shutdown_at(timestamp);
+        }
         let heartbeats = to_coordinator.clone();
         Box::pin(async move {
             let send = async move {
@@ -75,11 +81,13 @@ impl Link {
                 while let Some(bytes) = receiver.recv().await {
                     match SERIALIZER.deserialize(&bytes) {
                         CoordinatorMessage::RequestNodeShutdown(delay) => {
-                            let offer = NodeMessage::ShutdownTime(scheduler.offer_shutdown(delay));
+                            let offer = supplied_timestamp
+                                .unwrap_or_else(|| scheduler.offer_shutdown(delay));
+                            let offer = NodeMessage::ShutdownTime(offer);
                             to_coordinator.unbounded_send(offer).unwrap();
                         }
                         CoordinatorMessage::Shutdown(timestamp) => {
-                            scheduler.shut_down_at(timestamp)
+                            scheduler.shut_down_at(supplied_timestamp.unwrap_or(timestamp))
                         }
                         CoordinatorMessage::ShutdownNow => scheduler.shut_down_now(),
                     }
