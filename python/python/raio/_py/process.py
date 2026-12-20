@@ -26,10 +26,12 @@ CANCELLED_COROUTINE_WAIT_SECONDS = 1.0
 class _Loaded(NamedTuple):
     """Everything that raio-rs needs to build a node and run it."""
 
-    kinds: list[str]  # the kind of each port, in the order of their positions
+    names: list[str]  # the name of each port, in the order of their positions
+    kinds: list[str]  # the kind of each port, in the same order
     serializers: list[tuple]  # (port position, name, serializer) for each connection's choice
     start: Callable[[], list]  # returns the coroutines of the node's tasks
     shutdown: Callable[[], None]
+    plugins: list  # the plugins of the node, in the order in which they were added
 
 
 def _load(code) -> _Loaded:
@@ -37,8 +39,9 @@ def _load(code) -> _Loaded:
     path, payload = pickle.loads(code)
     sys.path[:] = path  # The node's classes are imported from where the launcher found them.
     node, serializers = cloudpickle.loads(payload)
+    names = [port._name for port in node._ports]
     kinds = [port._kind for port in node._ports]
-    return _Loaded(kinds, serializers, lambda: _start(node), node.shutdown)
+    return _Loaded(names, kinds, serializers, lambda: _start(node), node.shutdown, node._plugins)
 
 
 def main():

@@ -1,0 +1,22 @@
+[package]
+name = "raio-record-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Records the events of a raio node to a file and replays them"
+publish = false
+
+[lib]
+name = "raio_record_py"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+raio-record-rs = { path = ".." }
+raio-rs = { path = "../../core" }
+pyo3 = "0.29"
+
+[features]
+extension-module = ["pyo3/extension-module"]

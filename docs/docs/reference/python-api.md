@@ -22,6 +22,7 @@ A node is a class that inherits from `Node`. Its ports are class attributes, its
 | `@reaction(*triggers)` | Runs a method once per timestamp at which a trigger has a value. A trigger is an input port or an action of the node. |
 | `def shutdown(self)` | Runs once when the node shuts down. |
 | `RustNode` | The base class of a node written in Rust. The subclass declares the ports and a `start(node_id, coordinator_endpoint)` method that returns the program's `subprocess.Popen`. |
+| `node.plugin(plugin)` | Adds a [plugin](#plugins) to a node instance, before `raio.run`. The node calls its plugins in the order in which they were added. A `RustNode` raises `TypeError`: it takes its plugins in its own program. |
 
 ## Ports
 
@@ -44,7 +45,7 @@ Input ports and actions are read in the same way:
 | `port.value` | The latest value, or `None` before the first one. |
 | `port.time` | The timestamp of the latest value, or `Time.NEVER` before the first one. A late value has a timestamp earlier than `raio.now()`. |
 | `port.present` | `True` if a value arrived at the current timestamp. |
-| `port.closed` | `True` if no more values will arrive. |
+| `port.closed` | `True` once the port has closed: no more values will arrive. |
 | `await port` | The next value after the current timestamp. Raises `raio.Closed` if the port closes. |
 | `async for value in port` | Every value until the port closes. |
 
@@ -109,6 +110,33 @@ A **serializer** converts the values of a connection to and from bytes. Connecti
 |---|---|
 | `MessagePack()` | Serializes what Python nodes and Rust nodes both read. Used automatically between a Python node and a Rust node. |
 | Your own | Any object with `serialize(value) -> bytes` and `deserialize(data) -> value`. |
+
+## Plugins
+
+A plugin is an instance of a subclass of `Plugin`, which overrides the hooks that it uses. It travels to the process of its node with the node, so it is picklable when the app starts. An error that a hook raises fails the node. See [Plugins](../developer/plugins.md).
+
+| | |
+|---|---|
+| `Plugin` | The base class of every plugin. Each hook does nothing unless the subclass overrides it. |
+| `on_start(self, node)` | The node starts. `node` is a `PluginNode`. |
+| `on_input(self, port, timestamp, value_timestamp, value)` | A value arrived on an input port. It is queued at `timestamp` and was sent for `value_timestamp`. `value` is the `bytes` that the connection carried. |
+| `on_action(self, port, timestamp, value)` | A value arrived on an action. `value` is its pickle. |
+| `on_close(self, port, timestamp)` | The closing of an input port or of an action arrived. The port closes at `timestamp`, which is the time of the node's wall clock, or one microstep after the last value that still waits on the port, if that is later: the tasks that wait for it resume there, and `port.closed` is true from then on. |
+| `on_result(self, spawn, timestamp, value)` | The result of the coroutine of the `spawn`-th call of `raio.spawn`, counted from zero, arrived. `value` is the pickle of `(True, result)` or of `(False, error)`. |
+| `on_shutdown(self, timestamp)` | The node shuts down with its app or on an interrupt. Not called for a node that finished on its own before. |
+| `on_end(self)` | The run of the node has ended. |
+| `node.ports` | In `on_start`: a `PluginPort` for each port and action, in the order of their declaration. A hook names a port by its position in this list. |
+| `PluginPort` | A named tuple of the `name` of a port, its `kind`, which is `"input"`, `"output"` or `"action"`, and its `serializers`: the names of the serializers of the port, one for each connection of an output. |
+| `node.supply_events(events)` | In `on_start`: supplies every event of the node. An event is a tuple of the name of a hook and its arguments, such as `("on_action", port, timestamp, value)`. The hooks are `on_input`, `on_action`, `on_close`, `on_result` and `on_shutdown`. A node takes one plugin that supplies events. |
+
+## Recording
+
+`Recorder` and `Replayer` are plugins of the package `raio-record-py`, imported as `raio_record`. See [Recording and Replay](../tutorial/recording.md).
+
+| | |
+|---|---|
+| `Recorder(path)` | Writes each event that its node gets to the file at `path`, with the timestamp at which the node handles it. |
+| `Replayer(path)` | Supplies its node with the events of the recording at `path`, each at its recorded timestamp. A recording that does not fit the ports and serializers of the node raises `RuntimeError` at the start of the node. |
 
 ## Version
 

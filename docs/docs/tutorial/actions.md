@@ -21,6 +21,8 @@ The task `forward` starts the thread and then reads the action like an input por
 
 The task `forward` takes a **handle** of the action and moves it into the thread, then reads the action like an input port: **`wait()`** yields each value as it arrives. The thread calls **`handle.send`** for each reading. When the thread ends, the handle is dropped, which closes the action and ends the loop in `forward`.
 
+The value of an action is a `Payload` type, as the value of a port is: every type that implements serde's `Serialize` and `Deserialize` is one. It is serialized only for a [plugin](recording.md) of the node, such as a recorder. A `Result` is a `Payload` type only if its error is one, so a thread sends an error that cannot be serialized, such as `std::io::Error`, as its text: `handle.send(result.map_err(|error| error.to_string()))`.
+
 </Rust>
 
 ![Diagram of action.py](img/action.svg)

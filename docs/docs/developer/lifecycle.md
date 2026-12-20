@@ -13,7 +13,7 @@ Startup goes through these steps:
 3. Each node registers its ports and gets its **wiring**: which of its ports connect to which nodes.
 4. Each node runs, and sends the coordinator a heartbeat twice a second.
 
-The app starts only once every node is wired. Setup that a node does while it is rebuilt, such as loading a model, therefore delays the start for all nodes, and no node's logical clock runs in the meantime.
+The app starts only once every node is wired. Setup that a node does while it is rebuilt, such as loading a model, therefore delays the start for all nodes, and no node's logical clock runs in the meantime. The same holds for the `on_start` hook of a [plugin](plugins.md), which a node calls before it registers its ports.
 
 ## Execution
 
@@ -37,4 +37,6 @@ When the user presses Ctrl-C in the launcher, the coordinator tells every node t
 
 When a node's process exits with an error, or the coordinator has not heard from it for five seconds, the coordinator tells the other nodes to shut down at once, and the launcher reports the node.
 
-A node that loses its coordinator shuts down on its own.
+A node that loses its coordinator shuts down at once, on its own.
+
+A node that shuts down at once completes its current timestamp. It then shuts down at the time of its wall clock, or at the timestamp of its next event if that is earlier, and does not handle that event.

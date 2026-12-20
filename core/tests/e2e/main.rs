@@ -233,6 +233,17 @@ fn spawn() {
 }
 
 #[test]
+fn plugin() {
+    let stdout = run_example("plugin");
+    assert_eq!(
+        stdout,
+        "sink received \"hello\"\n\
+         sink received \"hello world\"\n\
+         input got 18 bytes\n"
+    );
+}
+
+#[test]
 fn serializer() {
     let stdout = run_example("serializer");
     assert_eq!(stdout, "sink received 42\n");

@@ -32,9 +32,9 @@ pub(crate) struct InputChannel<T> {
     queue: RefCell<BTreeMap<Time, InputValue<T>>>,
     /// The last delivered value and the timestamp at which the node handled it.
     latest: RefCell<Option<(Time, InputValue<T>)>>,
-    /// Each waiting task has a Resume waker for values and a Physical waker for closure.
-    /// The tasks wake in the order they were spawned.
-    waiters: RefCell<BTreeMap<TaskId, (Waker, Waker)>>,
+    /// The waker of each task that waits for a value. The tasks wake in the order they were
+    /// spawned.
+    waiters: RefCell<BTreeMap<TaskId, Waker>>,
     /// The promise of the sender: it sends no value for an earlier timestamp.
     pub(crate) remote_ent: Cell<Time>,
     /// How long the node waits on the wall clock for the connection's sender before it handles
@@ -46,7 +46,11 @@ pub(crate) struct InputChannel<T> {
     /// it was sent for this timestamp or an earlier one. `NEVER` on the channel of a result
     /// until the first delivery after the call.
     pub(crate) handled_timestamp: Cell<Time>,
-    closed: Cell<bool>,
+    /// The closing of the channel, from its arrival until the node handles it: its timestamp,
+    /// which follows every queued value, and whether the timestamp comes from the wall clock.
+    closing: Cell<Option<(Time, bool)>>,
+    /// Whether the node has handled the closing, and before it every value.
+    pub(crate) closed: Cell<bool>,
 }
 
 impl<T> InputChannel<T> {
@@ -59,6 +63,7 @@ impl<T> InputChannel<T> {
             maxwait: Cell::new(None),
             last_sent_timestamp: Cell::new(Time::NEVER),
             handled_timestamp: Cell::new(Time::ZERO),
+            closing: Cell::new(None),
             closed: Cell::new(false),
         }
     }
@@ -75,8 +80,8 @@ impl<T> InputChannel<T> {
     /// sender's timestamp followed from a physical event.
     ///
     /// The node handles the value at `timestamp`, or one microstep after its current timestamp
-    /// if the value is late.
-    pub(crate) fn push(&self, timestamp: Time, value: T, is_physical: bool) {
+    /// if the value is late. Return the timestamp at which the value is queued.
+    pub(crate) fn push(&self, timestamp: Time, value: T, is_physical: bool) -> Time {
         assert!(
             is_physical || timestamp >= self.remote_ent.get(),
             "connection broke its ENT promise: {timestamp} arrived after promising {}",
@@ -88,7 +93,6 @@ impl<T> InputChannel<T> {
             self.last_sent_timestamp.get()
         );
         self.last_sent_timestamp.set(timestamp);
-        let mut queue = self.queue.borrow_mut();
         let handled_timestamp = self.handled_timestamp.get();
         // The node goes on without a sender only once the sender's maxwait is over.
         assert!(
@@ -96,42 +100,63 @@ impl<T> InputChannel<T> {
             "the node handled {handled_timestamp} before a value for {timestamp} whose sender has \
              no maxwait"
         );
-        let mut handling_timestamp = match timestamp > handled_timestamp {
+        let handling_timestamp = match timestamp > handled_timestamp {
             true => timestamp,
             // Every value that waits is late too, and was sent before this one.
-            false => queue
+            false => self
+                .queue
+                .borrow()
                 .last_key_value()
                 .map_or(handled_timestamp, |(last_queued, _)| *last_queued)
                 .next_microstep(),
         };
+        self.queue_at(handling_timestamp, timestamp, value, is_physical);
+        handling_timestamp
+    }
+
+    /// Queue a value that was sent for `timestamp` at `handling_timestamp`. Each late value that
+    /// waits at or after `handling_timestamp` moves one microstep on.
+    pub(crate) fn queue_at(
+        &self,
+        mut handling_timestamp: Time,
+        timestamp: Time,
+        value: T,
+        is_physical: bool,
+    ) {
+        let mut queue = self.queue.borrow_mut();
         let mut input_value = InputValue {
             value,
             timestamp,
             is_physical,
         };
-        // A value that is not late takes its own timestamp, and each late value that waits at or
-        // after it moves one microstep on.
         while let Some(late_value) = queue.insert(handling_timestamp, input_value) {
             handling_timestamp = handling_timestamp.next_microstep();
             input_value = late_value;
         }
     }
 
-    /// Queue a physical value, which gets `timestamp` on arrival; a later timestamp if needed to
+    /// The timestamp of a physical event that arrives at `timestamp`: a later one if needed to
     /// preserve arrival order.
-    pub(crate) fn push_physical(&self, timestamp: Time, value: T) {
-        let mut queue = self.queue.borrow_mut();
+    fn physical_arrival_timestamp(&self, timestamp: Time) -> Time {
+        let queue = self.queue.borrow();
         let last_received = queue
             .last_key_value()
             .map_or_else(|| self.latest_handling_timestamp(), |(queued, _)| *queued);
-        let timestamp = timestamp.max(last_received.next_microstep());
+        timestamp.max(last_received.next_microstep())
+    }
+
+    /// Queue a physical value, which gets `timestamp` on arrival; a later timestamp if needed to
+    /// preserve arrival order. Return the timestamp at which the value is queued.
+    pub(crate) fn push_physical(&self, timestamp: Time, value: T) -> Time {
+        let timestamp = self.physical_arrival_timestamp(timestamp);
         let input_value = InputValue {
             value,
             timestamp,
             is_physical: true,
         };
-        let taken = queue.insert(timestamp, input_value);
+        let taken = self.queue.borrow_mut().insert(timestamp, input_value);
         assert!(taken.is_none(), "two values at {timestamp}");
+        timestamp
     }
 
     pub(crate) fn update_remote_ent(&self, promise: Time) {
@@ -143,15 +168,32 @@ impl<T> InputChannel<T> {
         self.remote_ent.set(promise);
     }
 
-    pub(crate) fn close(&self) {
+    /// Close the channel now that its sender has ended. `port` is the position of the channel's
+    /// port.
+    ///
+    /// The closing is a physical event, as a value of an action is: it gets a timestamp from the
+    /// wall clock on arrival, or one microstep after the last value that the channel holds if
+    /// that is later, and the node handles it there.
+    pub(crate) fn close(&self, port: usize, scheduler: &NodeScheduler) {
+        let timestamp = self.physical_arrival_timestamp(scheduler.mint_physical_timestamp());
+        self.close_at(timestamp, true);
+        scheduler.call_plugins(|plugin| plugin.on_close(port, timestamp));
+    }
+
+    /// Close the channel at `timestamp`, which follows every value that the channel holds. The
+    /// node handles the closing there: the tasks that wait for a value resume, and the channel
+    /// is closed from then on. `is_physical` tells that the timestamp comes from the wall clock.
+    pub(crate) fn close_at(&self, timestamp: Time, is_physical: bool) {
+        let queue = self.queue.borrow();
+        assert!(
+            queue
+                .last_key_value()
+                .is_none_or(|(last_queued, _)| *last_queued < timestamp),
+            "a channel closes at {timestamp}, which does not follow the values that it holds"
+        );
+        // The sender sends no further value, so the node does not wait for it.
         self.update_remote_ent(Time::FOREVER);
-        self.closed.set(true);
-        // Closing an empty input resumes its waiters at physical timestamps.
-        if self.queue.borrow().is_empty() {
-            for (_, (_, physical)) in self.waiters.take() {
-                physical.wake();
-            }
-        }
+        self.closing.set(Some((timestamp, is_physical)));
     }
 
     /// The value that the node handles at the timestamp `now`, if any.
@@ -173,13 +215,8 @@ impl<T> InputChannel<T> {
         })
     }
 
-    /// True once the channel has closed and delivered every value.
-    pub(crate) fn drained(&self) -> bool {
-        self.closed.get() && self.queue.borrow().is_empty()
-    }
-
-    /// Wait for a value that the node handles after `called_at`; return `None` when the channel
-    /// has drained.
+    /// Wait for a value that the node handles after `called_at`; return `None` once the channel
+    /// has closed.
     pub(crate) fn wait(
         &self,
         called_at: Time,
@@ -200,36 +237,35 @@ impl<T> InputChannel<T> {
         if self.latest_handling_timestamp() > called_at {
             return Poll::Ready(self.latest());
         };
-        if self.drained() {
+        if self.closed.get() {
             return Poll::Ready(None);
         };
-        self.waiters.borrow_mut().insert(
-            Runtime::current_task(cx),
-            (
-                Runtime::waker(cx, WakeKind::Resume),
-                Runtime::waker(cx, WakeKind::Physical),
-            ),
-        );
+        let waiter = Runtime::waker(cx, WakeKind::Resume);
+        let mut waiters = self.waiters.borrow_mut();
+        waiters.insert(Runtime::current_task(cx), waiter);
         Poll::Pending
     }
 }
 
 impl<T> EventSource for InputChannel<T> {
     fn ent(&self) -> Time {
-        // ENT is the earlier of the first queued logical value and the next one to arrive.
-        self.queue
-            .borrow()
-            .iter()
-            .find(|(_, input_value)| !input_value.is_physical)
+        // ENT is the earliest of the first queued logical value, a closing that is logical, and
+        // the next value to arrive.
+        let queue = self.queue.borrow();
+        let first_logical_value = queue.iter().find(|(_, value)| !value.is_physical);
+        let logical_closing = self.closing.get().filter(|(_, is_physical)| !is_physical);
+        first_logical_value
             .map_or(Time::FOREVER, |(handling_timestamp, _)| *handling_timestamp)
+            .min(logical_closing.map_or(Time::FOREVER, |(timestamp, _)| timestamp))
             .min(self.earliest_arrival())
     }
 
     fn next_event_timestamp(&self) -> Option<Time> {
         let queue = self.queue.borrow();
-        queue
-            .first_key_value()
+        let first_queued = queue.first_key_value();
+        first_queued
             .map(|(first_queued, _)| *first_queued)
+            .or(self.closing.get().map(|(timestamp, _)| timestamp))
     }
 
     fn earliest_arrival(&self) -> Time {
@@ -260,9 +296,18 @@ impl<T> EventSource for InputChannel<T> {
                 delivered = true;
             }
         }
-        if delivered {
-            for (_, (logical, _)) in self.waiters.take() {
-                logical.wake();
+        let closing = self
+            .closing
+            .get()
+            .filter(|(timestamp, _)| *timestamp <= time);
+        if let Some((_, is_closing_physical)) = closing {
+            self.closing.set(None);
+            self.closed.set(true);
+            is_physical |= is_closing_physical;
+        }
+        if delivered || closing.is_some() {
+            for waiter in self.waiters.take().into_values() {
+                waiter.wake();
             }
         }
         is_physical
@@ -300,13 +345,14 @@ impl<T> InputPort<T> {
         self.channel.latest()
     }
 
-    /// True once the input has closed and delivered every value.
+    /// True once the input has closed: the node has handled every value, and after them the
+    /// closing, which has a timestamp of its own.
     pub fn closed(&self) -> bool {
-        self.channel.drained()
+        self.channel.closed.get()
     }
 
     /// Wait for a value after this call's timestamp, and return it as `latest` does; return
-    /// `None` when the input closes and drains.
+    /// `None` once the input has closed.
     pub fn wait(&self) -> impl Future<Output = Option<(Ref<'_, T>, Time)>> + Unpin {
         self.channel.wait(self.scheduler.now())
     }
@@ -686,10 +732,22 @@ mod tests {
     }
 
     #[test]
-    fn close_is_a_forever_promise() {
+    fn a_closing_from_the_wall_clock_is_no_promise_and_a_supplied_closing_is_one() {
         let ch = channel();
-        ch.close();
+        ch.close_at(1 * S, true);
         assert_eq!(ch.ent(), Time::FOREVER);
+
+        let supplied = channel();
+        supplied.close_at(1 * S, false);
+        assert_eq!(supplied.ent(), 1 * S);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not follow the values that it holds")]
+    fn a_channel_does_not_close_before_a_value_that_it_holds() {
+        let ch = channel();
+        ch.push(2 * S, 1, false);
+        ch.close_at(1 * S, false);
     }
 
     #[test]
@@ -824,7 +882,7 @@ mod tests {
         assert_eq!(*seen.borrow(), vec![(42, 1 * S)]);
         assert_eq!(rig.scheduler.now(), 1 * S);
 
-        channel.close();
+        channel.close(0, &rig.scheduler);
         rig.settle();
         // The waiter finishes after consuming all values from the closed input.
         assert!(done.get());
@@ -953,7 +1011,7 @@ mod tests {
             let pending = port.wait();
             // A value may arrive after wait() is called but before its first poll.
             channel.push(1 * S, 7, false);
-            channel.close();
+            channel.close(0, &scheduler);
             scheduler.try_advance();
             *out.borrow_mut() = Some(pending.await.map(|(value, timestamp)| (*value, timestamp)));
         });
@@ -980,24 +1038,40 @@ mod tests {
 
         channel.push(1 * S, 1, false);
         channel.push(2 * S, 2, false);
-        channel.close(); // Closing the input preserves its queued values.
+        channel.close(0, &rig.scheduler); // Closing the input preserves its queued values.
         rig.settle();
 
         // The scheduler delivers both queued timestamps before the waiter observes closure.
         assert_eq!(*seen.borrow(), vec![1, 2]);
         assert!(done.get());
-        assert_eq!(rig.scheduler.now(), 2 * S);
+        // The closing has a timestamp of its own, after the last value.
+        assert_eq!(rig.scheduler.now(), (2 * S).next_microstep());
     }
 
     #[test]
-    fn an_input_is_closed_once_its_queue_has_drained() {
+    fn an_input_is_closed_from_the_timestamp_of_its_closing() {
         let rig = Rig::new();
         let (port, channel) = rig.port();
+        let port = Rc::new(port);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (reader, out, scheduler) = (port.clone(), seen.clone(), rig.scheduler.clone());
+        rig.scheduler.spawn_user_task(async move {
+            while !reader.closed() {
+                let value = reader.wait().await.map(|(value, _)| *value);
+                out.borrow_mut()
+                    .push((value, scheduler.now(), reader.closed()));
+            }
+        });
         channel.push(1 * S, 1, false);
-        channel.close();
-        assert!(!port.closed()); // The queued value is still to come.
+        channel.close(0, &rig.scheduler);
+        assert!(!port.closed()); // The node has not handled the closing.
         rig.settle();
-        assert!(port.closed());
+        // The input is open at the timestamp of its last value, and closes one microstep later.
+        let closing_timestamp = (1 * S).next_microstep();
+        assert_eq!(
+            *seen.borrow(),
+            [(Some(1), 1 * S, false), (None, closing_timestamp, true)]
+        );
     }
 
     #[test]
@@ -1013,11 +1087,34 @@ mod tests {
         });
         rig.settle(); // The waiter is suspended at the initial timestamp.
 
-        channel.close(); // Closing an empty input schedules a physical resumption.
+        // The closing gets a timestamp from the wall clock.
+        channel.close(0, &rig.scheduler);
         rig.settle();
         let (timestamp, physical) = seen.get().unwrap();
         assert!(timestamp > Time::ZERO, "{timestamp}");
         assert!(physical);
+    }
+
+    #[test]
+    fn a_close_resumes_every_waiter_at_one_timestamp() {
+        let rig = Rig::new();
+        let (port, channel) = rig.port();
+        let port = Rc::new(port);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        for _ in 0..2 {
+            let (port, out, scheduler) = (port.clone(), seen.clone(), rig.scheduler.clone());
+            rig.scheduler.spawn_user_task(async move {
+                assert!(port.wait().await.is_none());
+                out.borrow_mut().push(scheduler.now());
+            });
+        }
+        rig.settle();
+
+        channel.close(0, &rig.scheduler);
+        rig.settle();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], seen[1]);
     }
 
     #[test]
@@ -1036,7 +1133,7 @@ mod tests {
         rig.settle();
         assert!(!done.get()); // The open input can still receive physical values.
 
-        channel.close();
+        channel.close(0, &rig.scheduler);
         rig.settle();
         assert!(done.get());
     }

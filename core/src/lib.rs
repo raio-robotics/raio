@@ -70,6 +70,7 @@
 //! - [`coordinator`] and [`messages`]: the graph of an app, and how its nodes are wired and shut
 //!   down together.
 //! - [`diagram`]: a picture of an app, with its nodes, their tasks, and their connections.
+//! - [`plugin`]: the hooks at which a plugin observes or supplies the events of a node.
 //! - [`runtime`] and [`driver`]: the single-threaded executor under each node, and its I/O and
 //!   timers.
 //!
@@ -88,6 +89,7 @@ pub mod diagram;
 pub mod driver;
 pub mod messages;
 pub mod node;
+pub mod plugin;
 pub mod runtime;
 pub mod serializer;
 pub mod time;

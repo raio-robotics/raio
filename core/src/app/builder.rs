@@ -9,6 +9,7 @@ use super::action::{Action, Handles};
 use super::connection::{AnyInput, AnyOutput};
 use super::port::{InputChannel, InputPort, OutputChannel, OutputPort};
 use super::setting::PortSetting;
+use super::supply::{AnyPort, SuppliedChannel};
 use crate::coordinator::PortId;
 use crate::diagram::PortKind;
 use crate::node::{ExecutionMode, Node, NodeId, NodeScheduler};
@@ -22,6 +23,8 @@ pub struct Builder {
     scheduler: Rc<NodeScheduler>,
     /// The name and the kind of each port and action, in the order of their positions.
     pub(crate) ports: Vec<(String, PortKind)>,
+    /// Each port and action as the plugins of the node see it, in the same order.
+    pub(crate) any_ports: Vec<Rc<dyn AnyPort>>,
     /// Each input port needs exactly one upstream connection.
     pub(crate) inputs: Vec<Rc<dyn AnyInput>>,
     pub(crate) outputs: Vec<Rc<dyn AnyOutput>>,
@@ -35,6 +38,7 @@ impl Builder {
             node_id,
             scheduler,
             ports: Vec::new(),
+            any_ports: Vec::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
             system_tasks: Vec::new(),
@@ -48,6 +52,11 @@ impl Builder {
         self.scheduler.add_source(channel.clone());
         self.inputs
             .push(Rc::new((channel.clone(), setting.clone())));
+        let serializer_setting = setting.clone();
+        self.any_ports.push(Rc::new(SuppliedChannel {
+            channel: channel.clone(),
+            serializer: Box::new(move || serializer_setting.serializers.first()),
+        }));
         InputPort {
             channel,
             setting,
@@ -56,20 +65,43 @@ impl Builder {
     }
 
     /// Add an action, which the threads of this program feed.
-    pub fn action<T: Send + 'static>(&mut self) -> Action<T> {
+    pub fn action<T: Payload + Send>(&mut self) -> Action<T> {
         // An action takes a position among the node's ports, as it does where Python declares it.
         let id = self.next_port_id(PortKind::Action);
         let channel = Rc::new(InputChannel::new());
         // Action values are physical, so they do not limit ENT.
         channel.update_remote_ent(Time::FOREVER);
         self.scheduler.add_source(channel.clone());
+        self.any_ports.push(Rc::new(SuppliedChannel {
+            channel: channel.clone(),
+            serializer: Box::new(|| {
+                let serializer = T::default_serializer();
+                (serializer.name().to_string(), serializer)
+            }),
+        }));
         let (sender, mut receiver) = unbounded::<T>();
         let (action_channel, scheduler) = (channel.clone(), self.scheduler.clone());
+        let port = id.port_id;
         self.system_tasks.push(Box::pin(async move {
+            // A plugin that supplies the values of the action did so before this task started.
+            let is_supplied = scheduler.supplied_events.borrow().is_some();
+            let serializer = T::default_serializer();
             while let Some(value) = receiver.next().await {
-                action_channel.push_physical(scheduler.mint_physical_timestamp(), value);
+                if is_supplied {
+                    continue; // What the threads of the program send is discarded.
+                }
+                let has_plugins = !scheduler.plugins.borrow().is_empty();
+                let bytes = has_plugins.then(|| serializer.serialize(&value));
+                let physical_timestamp = scheduler.mint_physical_timestamp();
+                let timestamp = action_channel.push_physical(physical_timestamp, value);
+                if let Some(bytes) = bytes {
+                    scheduler.call_plugins(|plugin| plugin.on_action(port, timestamp, &bytes));
+                }
             }
-            action_channel.close(); // Dropping the last producer handle closes the action.
+            // Dropping the last producer handle closes the action.
+            if !is_supplied {
+                action_channel.close(port, &scheduler);
+            }
         }));
         Action {
             id,
@@ -96,6 +128,7 @@ impl Builder {
         let channel = Rc::new(OutputChannel::new(setting));
         self.scheduler.add_sink(channel.clone());
         self.outputs.push(channel.clone());
+        self.any_ports.push(channel.clone());
         OutputPort {
             channel,
             scheduler: self.scheduler.clone(),

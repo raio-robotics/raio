@@ -30,6 +30,13 @@ Run one with `python python/examples/<name>.py` from the repository.
 | [`interrupt.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/interrupt.py) | Shutdown methods that run on Ctrl-C. |
 | [`scale.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/scale.py) | The Python declaration of a Rust node. |
 | [`mixed.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/mixed.py) | A Rust node between two Python nodes. |
+| [`plugin.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/plugin.py) | A plugin that counts the bytes that arrive at a node. |
+
+The example of `raio_record` is in the directory of that package. Run it with `python record/python/examples/record.py record`, then with `replay` in place of `record`.
+
+| Example | Shows |
+|---|---|
+| [`record.py`](https://github.com/raio-robotics/raio/blob/main/record/python/examples/record.py) | Recording a node, and replaying it. |
 
 ## Rust
 
@@ -60,3 +67,10 @@ Run one with `cargo run --example <name>`.
 | [`diagram.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/diagram.rs) | Drawing an app to an SVG file. |
 | [`node.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/node.rs) | A program that runs a single node of an app. |
 | [`scale.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/scale.rs) | A node for a mixed Rust and Python app. |
+| [`plugin.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/plugin.rs) | A plugin that counts the bytes that arrive at a node. |
+
+The example of `raio_record` is in the crate `raio-record-rs`. Run it with `cargo run -p raio-record-rs --example record -- record`, then with `replay` in place of `record`.
+
+| Example | Shows |
+|---|---|
+| [`record.rs`](https://github.com/raio-robotics/raio/blob/main/record/examples/record.rs) | Recording a node, and replaying it. |

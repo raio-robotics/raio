@@ -14,6 +14,7 @@ use futures::executor::block_on;
 
 use super::port::InputChannel;
 use crate::node::{EventSource, NodeScheduler};
+use crate::serializer::Payload;
 use crate::time::Time;
 use crate::worker_threads::PROCESS_WORKER_THREADS;
 
@@ -90,12 +91,14 @@ pub struct ExternalTask<T> {
     scheduler: Rc<NodeScheduler>,
 }
 
-impl<T: Send + 'static> ExternalTask<T> {
+impl<T: Payload + Send> ExternalTask<T> {
     /// Start `future` on a worker thread, and bring its result to the node of `scheduler`.
     pub(crate) fn start(
         scheduler: &Rc<NodeScheduler>,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Self {
+        let spawn = scheduler.spawn_count.get();
+        scheduler.spawn_count.set(spawn + 1);
         let result_source = Rc::new(ResultSource {
             channel: InputChannel::new(),
             is_call_physical: scheduler.is_physical.get(),
@@ -108,6 +111,21 @@ impl<T: Send + 'static> ExternalTask<T> {
         result_source.channel.handled_timestamp.set(Time::NEVER);
         result_source.channel.remote_ent.set(scheduler.now());
         scheduler.add_source(result_source.clone());
+        let external_task = Self {
+            result_source: result_source.clone(),
+            scheduler: scheduler.clone(),
+        };
+        if let Some(supplied_events) = &*scheduler.supplied_events.borrow() {
+            // A plugin supplies the result: the future does not run, and the node does not
+            // wait. A spawn without a supplied result never gets one.
+            result_source.channel.remote_ent.set(Time::FOREVER);
+            if let Some((timestamp, value)) = supplied_events.results.get(&spawn) {
+                let result = Cell::new(Some(T::default_serializer().deserialize(value)));
+                let channel = &result_source.channel;
+                channel.queue_at(*timestamp, *timestamp, result, false);
+            }
+            return external_task;
+        }
 
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         PROCESS_WORKER_THREADS.run(Box::new(move || {
@@ -136,19 +154,23 @@ impl<T: Send + 'static> ExternalTask<T> {
             if node_scheduler.is_interrupted_or_shut_down() {
                 return;
             }
+            let has_plugins = !node_scheduler.plugins.borrow().is_empty();
+            let value = has_plugins.then(|| T::default_serializer().serialize(&result));
             let (channel, result) = (&result_source.channel, Cell::new(Some(result)));
-            if result_source.is_physical.get() {
-                channel.push_physical(node_scheduler.mint_physical_timestamp(), result);
+            let timestamp = if result_source.is_physical.get() {
+                channel.push_physical(node_scheduler.mint_physical_timestamp(), result)
             } else {
-                let timestamp = channel.remote_ent.get();
-                channel.push(timestamp, result, result_source.is_call_physical);
+                let result_timestamp = channel.remote_ent.get();
+                let timestamp =
+                    channel.push(result_timestamp, result, result_source.is_call_physical);
                 channel.update_remote_ent(Time::FOREVER);
+                timestamp
+            };
+            if let Some(value) = value {
+                node_scheduler.call_plugins(|plugin| plugin.on_result(spawn, timestamp, &value));
             }
         });
-        Self {
-            result_source,
-            scheduler: scheduler.clone(),
-        }
+        external_task
     }
 }
 
@@ -161,7 +183,10 @@ impl<T> ExternalTask<T> {
         self.assert_takes_option(self.result_source.is_physical.get());
         // The task has not awaited since the call, so the node is at the timestamp of the call.
         let result_timestamp = self.scheduler.now().delayed_by(return_after);
-        self.result_source.channel.remote_ent.set(result_timestamp);
+        // A node does not wait for a result that a plugin supplies.
+        if self.scheduler.supplied_events.borrow().is_none() {
+            self.result_source.channel.remote_ent.set(result_timestamp);
+        }
         self.result_source.has_return_after.set(true);
         self
     }

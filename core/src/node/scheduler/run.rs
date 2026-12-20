@@ -4,6 +4,7 @@ use std::time::Instant;
 use super::NodeScheduler;
 use super::shutdown::Stage;
 use crate::runtime::{BoxFuture, TaskId, WakeKind};
+use crate::time::Time;
 
 impl NodeScheduler {
     /// Run until frame transfer and all user tasks finish, or until the node has shut down.
@@ -72,9 +73,10 @@ impl NodeScheduler {
             self.send_frame(|| self.ent());
 
             if self.shutdown.get() == Stage::Now {
-                // An interrupted node shuts down at a physical timestamp, ahead of all it has
-                // queued.
-                self.finish_at(self.mint_physical_timestamp(), true);
+                // An interrupted node shuts down at the wall clock, or at its next event if that
+                // is earlier: it handles no further event, and it passes none.
+                let next_event = self.next_event_timestamp().unwrap_or(Time::FOREVER);
+                self.finish_at(next_event.min(self.mint_physical_timestamp()), true);
                 continue;
             }
 
@@ -130,10 +132,9 @@ impl NodeScheduler {
     /// Assign a physical resumption timestamp to a task woken by a foreign future.
     pub(in crate::node) fn defer(&self, task: TaskId) {
         self.foreign.defer(task, || {
-            (
-                self.mint_physical_timestamp(),
-                self.runtime.waker_for(task, WakeKind::Resume),
-            )
+            let timestamp = self.mint_physical_timestamp();
+            self.call_plugins(|plugin| plugin.on_foreign_wake(task, timestamp));
+            (timestamp, self.runtime.waker_for(task, WakeKind::Resume))
         });
     }
 }

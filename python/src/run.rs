@@ -2,6 +2,7 @@
 //! rebuilds the node from it, and raio-rs builds the ports and runs the tasks.
 
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use pyo3::exceptions::PyRuntimeError;
@@ -14,6 +15,7 @@ use raio::runtime::Runtime;
 
 use crate::awaitable::to_future;
 use crate::node::{RUNNING, RunningNode};
+use crate::plugin::PyPlugin;
 use crate::ports::{ACTION_SENDERS, Port, port_kind};
 use crate::serializer::PySerializer;
 use crate::task::spawn_task;
@@ -21,13 +23,17 @@ use crate::task::spawn_task;
 /// A node's code as Python loaded it: all that raio-rs needs to build the node and run it.
 #[derive(FromPyObject)]
 struct Loaded {
-    /// The kind of each port, in the order of their positions: input, output or action.
+    /// The name of each port, in the order of their positions.
+    names: Vec<String>,
+    /// The kind of each port, in the same order: input, output or action.
     kinds: Vec<String>,
     /// The serializers that connections chose: the port's position, the name, the serializer.
     serializers: Vec<(usize, String, Py<PyAny>)>,
     /// Returns the coroutines of the node's tasks, in the order the tasks are declared.
     start: Py<PyAny>,
     shutdown: Py<PyAny>,
+    /// The plugins of the node, in the order in which they were added.
+    plugins: Vec<Py<PyAny>>,
 }
 
 /// Build the ports in the order Python numbered them, and give them their serializers.
@@ -134,10 +140,12 @@ fn run_node(
     })?;
     let loaded = load.call1(py, (PyBytes::new(py, &code),))?;
     let Loaded {
+        names,
         kinds,
         serializers,
         start,
         shutdown,
+        plugins,
     } = loaded.extract(py)?;
     let build = move |builder: &mut Builder| {
         if fast_forward {
@@ -152,8 +160,21 @@ fn run_node(
         }
     };
     Runtime::set_idle_hook(release_gil);
-    run_node_on(link, create_node(build));
+    let node = create_node(build);
+    for plugin in plugins {
+        node.plugin(PyPlugin {
+            plugin,
+            port_names: names.clone(),
+        });
+    }
+    let run = catch_unwind(AssertUnwindSafe(|| run_node_on(link, node)));
     ACTION_SENDERS.lock().unwrap().clear(); // A value sent from now on finds its action closed.
+    // The error that a hook of a plugin raised stops the node, and comes here as a panic.
+    if let Err(panic) = run {
+        return Err(*panic
+            .downcast::<PyErr>()
+            .unwrap_or_else(|panic| resume_unwind(panic)));
+    }
     let failure = RUNNING.take().and_then(|running| running.failure.take());
     failure.map_or(Ok(()), Err)
 }

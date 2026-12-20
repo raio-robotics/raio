@@ -98,6 +98,10 @@ The two APIs have the same concepts under slightly different names:
 | Shut the app down | `node.request_shutdown()` | `raio.request_shutdown()` |
 | Run at shutdown | `#[shutdown]` on a method | `def shutdown(self)` |
 | Draw the app | `app.diagram("app.svg")` | `raio.diagram("app.svg", a, b)` |
+| Add a plugin to a node | `node.plugin(plugin)` on what `create_node` returns | `node.plugin(plugin)` |
+| Write a plugin | `impl Plugin for MyPlugin` | `class MyPlugin(raio.Plugin)` |
+| Record a node | `node.plugin(Recorder::new(path))` | `node.plugin(Recorder(path))` |
+| Replay a node | `node.plugin(Replayer::new(path))` | `node.plugin(Replayer(path))` |
 
 ## Differences from Python
 
@@ -105,8 +109,16 @@ Port values are serialized with bincode by default, where Python uses pickle. A 
 
 A Rust task may await a future that Raio does not provide, such as one of another runtime. Its result arrives as a physical event, like a value sent to an action.
 
-`node.spawn` returns an `ExternalTask<T>`, a future of the result, and dropping it ends the node's wait for the result. Its options are given at the call, before the task awaits anything. The spawned future and its result are `Send + 'static`, and the worker thread only polls the future, with no runtime of an async library. A panic of the future fails the node, where Python raises the error of a spawned coroutine in the tasks that await its `Task` at that moment. A future that still runs when the node ends is not cancelled as a coroutine in Python is: it ends with the process. `node.spawn_internal` returns nothing, where Python returns a `Task`. See [Worker Threads](../tutorial/worker-threads.md).
+`node.spawn` returns an `ExternalTask<T>`, a future of the result, and dropping it ends the node's wait for the result. Its options are given at the call, before the task awaits anything. The spawned future is `Send + 'static`, its result is `Send` and a `Payload` type, and the worker thread only polls the future, with no runtime of an async library. A panic of the future fails the node, where Python raises the error of a spawned coroutine in the tasks that await its `Task` at that moment. A future that still runs when the node ends is not cancelled as a coroutine in Python is: it ends with the process. `node.spawn_internal` returns nothing, where Python returns a `Task`. See [Worker Threads](../tutorial/worker-threads.md).
 
-The Rust `App` has no fast-forward mode.
+The value of an action and the result of a spawned future are `Payload` types, as the values of ports are: a type that implements serde's `Serialize` and `Deserialize`, or one that implements `Payload` to name its own default serializer. They are serialized only for a plugin of the node.
+
+The Rust `App` has no fast-forward mode. A node runs in fast-forward mode when the function that builds it calls `builder.execution_mode(ExecutionMode::FastForward)`.
+
+## Plugins
+
+A plugin implements `raio::plugin::Plugin`, whose methods are the hooks: `on_start`, `on_input`, `on_action`, `on_close`, `on_foreign_wake`, `on_result`, `on_shutdown` and `on_end`. Each has an empty default, so a plugin implements the hooks that it uses. Python has every hook but `on_foreign_wake`, since a task of a Python node awaits no future of another runtime. `on_start` gets a `PluginNode`: its `ports` are a `PluginPort` for each port and action, and its `supply_events` takes the `Event`s of a plugin that supplies them. See [Plugins](../developer/plugins.md).
+
+`Recorder` and `Replayer` are in the crate `raio-record-rs`, imported as `raio_record`. See [Recording and Replay](../tutorial/recording.md).
 
 The version of the crate is `raio::VERSION`.

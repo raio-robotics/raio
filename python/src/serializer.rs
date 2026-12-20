@@ -16,11 +16,16 @@ pub(crate) struct PyValue(pub(crate) Py<PyAny>);
 /// A connection between Python nodes uses pickle unless it is given a serializer.
 impl Payload for PyValue {
     fn default_serializer() -> Rc<dyn Serializer<Self>> {
-        Rc::new(PickleSerializer)
+        Rc::new(PickleSerializer {
+            value_kind: "a port value",
+        })
     }
 }
 
-struct PickleSerializer;
+pub(crate) struct PickleSerializer {
+    /// What the serializer pickles, as a message names it.
+    pub(crate) value_kind: &'static str,
+}
 
 impl Serializer<PyValue> for PickleSerializer {
     fn name(&self) -> &str {
@@ -32,7 +37,7 @@ impl Serializer<PyValue> for PickleSerializer {
             let dumps = DUMPS.import(py, "pickle", "dumps").unwrap();
             let data = dumps
                 .call1((value.0.bind(py), -1))
-                .unwrap_or_else(|error| panic!("cannot pickle a port value: {error}"));
+                .unwrap_or_else(|error| panic!("cannot pickle {}: {error}", self.value_kind));
             data.cast::<PyBytes>().unwrap().as_bytes().to_vec()
         })
     }
@@ -42,7 +47,7 @@ impl Serializer<PyValue> for PickleSerializer {
             let loads = LOADS.import(py, "pickle", "loads").unwrap();
             let value = loads
                 .call1((PyBytes::new(py, bytes),))
-                .unwrap_or_else(|error| panic!("cannot unpickle a port value: {error}"));
+                .unwrap_or_else(|error| panic!("cannot unpickle {}: {error}", self.value_kind));
             PyValue(value.unbind())
         })
     }

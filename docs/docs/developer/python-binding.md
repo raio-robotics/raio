@@ -38,6 +38,14 @@ A node that shuts down or fails leaves `run_node` while its spawned coroutines m
 
 Otherwise the process flushes its output and ends with `os._exit`, with the exit status that the interpreter would have given. This skips the shutdown of the interpreter, so exit handlers do not run and files are not flushed. The reason is a crash that was observed on Python 3.12, and not on 3.14: when the interpreter shut down while a worker thread ran a coroutine, the process ended with a segmentation fault in place of its exit status.
 
+## Plugins
+
+A plugin is a Python object that `Node.plugin` keeps on the node, so it reaches the node's process with the node. There `run_node` wraps each plugin in a `PyPlugin` and adds it to the node of the core. A `PyPlugin` implements the `Plugin` trait of the core: for each hook that Python has it calls the method of the same name on the Python object, with timestamps as `raio.Time` and values as `bytes`. An error that the method raises unwinds the node's thread as a panic that carries the error, and `run_node` raises it, so the node fails with the error of the plugin.
+
+The outcome of a spawned coroutine is a `Payload` type of the binding, whose serializer pickles the pair that `on_result` gets. A node whose events a plugin supplies drops the future that holds a spawned coroutine without running it. The binding then closes the coroutine, so that Python does not warn that it was never awaited.
+
+See [Plugins](plugins.md) for the interface.
+
 ## Building
 
 The binding is built with [maturin](https://www.maturin.rs):

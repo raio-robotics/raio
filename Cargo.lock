@@ -452,6 +452,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "raio-record-py"
+version = "0.2.0"
+dependencies = [
+ "pyo3",
+ "raio-record-rs",
+ "raio-rs",
+]
+
+[[package]]
+name = "raio-record-rs"
+version = "0.2.0"
+dependencies = [
+ "bincode",
+ "raio-rs",
+ "serde",
+]
+
+[[package]]
 name = "raio-rs"
 version = "0.2.0"
 dependencies = [

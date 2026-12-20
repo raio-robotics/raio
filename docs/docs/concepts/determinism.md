@@ -31,9 +31,10 @@ Some events come from outside the app, and their timestamps come from the wall c
 - A value sent to an **action** gets the time at which it arrives.
 - A value sent over a **physical connection** gets the time of the receiver's clock when it arrives.
 - A **physical result** of a worker thread gets the time at which it arrives.
-- An **interrupt** (Ctrl-C) stops the nodes at once, at different timestamps.
+- The **closing** of an input port or of an action gets the time of the node's clock when it arrives.
+- An **interrupt** (Ctrl-C) stops each node at once: at the time of its clock, or at the timestamp of its next event if that is earlier.
 
-The timestamps of such **physical events** differ from one run to the next. What follows from a physical event is deterministic again. Given the same events at the same timestamps, the app does the same.
+The timestamps of such **physical events** differ from one run to the next. What follows from a physical event is deterministic again. Given the same events at the same timestamps, the app does the same. A [recording](../tutorial/recording.md) of a node holds its events with their timestamps, so the node can be run again on them.
 
 A node does not promise a timestamp that comes from the wall clock. A value that it sends at such a timestamp can therefore be late at its receiver, also on a connection without a maxwait: the receiver is at or past the value's timestamp when the value arrives. The receiver handles a late value one microstep after its current timestamp, and the value keeps its own timestamp.
 
