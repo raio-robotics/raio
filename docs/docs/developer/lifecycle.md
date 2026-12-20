@@ -19,7 +19,11 @@ The app starts only once every node is wired. Setup that a node does while it is
 
 Once it runs, a node repeats one step. Its scheduler picks the earliest timestamp with an event: a value on an input, a wait that is over, or a value on an action. It then waits until the promise of every sender is beyond that timestamp, and until the wall clock has reached it. In fast-forward mode it does not wait for the wall clock.
 
+A connection with a maxwait limits the wait for its sender: the node goes on once the wall clock has reached the timestamp plus the maxwait. Before it does, it reads the input that has already reached its process, so a value that is there is not late. A node in fast-forward mode waits for its senders without limit.
+
 The scheduler then runs the tasks and reactions that the events wake, in the order in which they are declared. When none of them can go on, the node sends what its outputs hold, together with a new promise: the earliest timestamp at which it may send again.
+
+A value is late if the node is at or past the timestamp that the value was sent for. The node queues it one microstep after its current timestamp, behind the late values of the same connection that still wait. So that this timestamp is never earlier than a promise, a node that went on without a sender promises nothing later than one microstep after its current timestamp until that sender has caught up.
 
 ## Shutdown
 

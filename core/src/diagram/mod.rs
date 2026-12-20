@@ -257,6 +257,7 @@ pub(crate) mod tests {
             from: end(from),
             to: end(to),
             delay,
+            maxwait: None,
             physical: false,
         }
     }

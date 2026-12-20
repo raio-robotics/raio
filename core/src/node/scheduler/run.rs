@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::time::Instant;
 
 use super::NodeScheduler;
 use super::shutdown::Stage;
@@ -54,7 +55,19 @@ impl NodeScheduler {
                 continue;
             }
 
-            let next = self.next_safe_timestamp();
+            let next = self.next_timestamp();
+            let due = next.as_ref().and_then(|next| self.due(next));
+            let is_maxwait_over = next.as_ref().is_some_and(|next| next.maxwait.is_some())
+                && due.is_some_and(|due| due <= Instant::now());
+            // A value that has reached this process is not late: the node reads its pending
+            // input before it goes on without a sender.
+            if is_maxwait_over {
+                self.runtime.poll_io_now();
+                if let Some((task, kind)) = self.runtime.next_wake() {
+                    self.handle_wake(task, kind);
+                    continue;
+                }
+            }
             if self.advance_if_due(next) {
                 // A node that never waits still has to hear its sockets and its timers.
                 self.runtime.poll_io();
@@ -64,8 +77,7 @@ impl NodeScheduler {
                 return;
             }
 
-            let alarm_due = next.and_then(|timestamp| self.due(timestamp));
-            if let Some((task, kind)) = self.runtime.wait_wake_until(alarm_due) {
+            if let Some((task, kind)) = self.runtime.wait_wake_until(due) {
                 self.handle_wake(task, kind);
             }
         }
@@ -85,7 +97,7 @@ impl NodeScheduler {
                 // Handle the case when a task is waiting on multiple futures. If any of these are physical, make the task physical.
                 if self.foreign.release(task) {
                     // This task may observe its foreign result now, so the timestamp is physical.
-                    self.physical.set(true);
+                    self.is_physical.set(true);
                 }
                 self.runtime.poll(task);
             }
@@ -106,20 +118,24 @@ impl NodeScheduler {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::os::fd::AsRawFd;
     use std::rc::Rc;
     use std::task::Poll;
     use std::time::{Duration, Instant};
 
     use futures::channel::oneshot;
     use futures::future::{Either, select};
+    use futures::io::AsyncReadExt;
 
     use super::super::testing::{Frames, node_rig};
     use super::*;
     use crate::app::{Builder, InputPort};
-    use crate::driver::Timer;
+    use crate::driver::{AsyncFd, Timer};
     use crate::node::{ExecutionMode, Node};
     use crate::runtime::Runtime;
-    use crate::time::{MS, S, Time};
+    use crate::time::{HOUR, MS, S, Time};
 
     /// Record whether a wait preserves the physical flag of its triggering input.
     fn wait_after(physical: bool) -> ((bool, bool), Frames) {
@@ -131,7 +147,7 @@ mod tests {
         if physical {
             channel.push_physical(2 * MS, 7);
         } else {
-            channel.push(2 * MS, 7);
+            channel.push(2 * MS, 7, false);
         }
         channel.update_remote_ent(Time::FOREVER);
 
@@ -139,9 +155,9 @@ mod tests {
         let (out, task_scheduler) = (seen.clone(), scheduler.clone());
         scheduler.run_user(async move {
             port.wait().await;
-            let armed_at = task_scheduler.is_physical();
+            let armed_at = task_scheduler.is_physical.get();
             node.wait(1 * MS).await;
-            out.set(Some((armed_at, task_scheduler.is_physical())));
+            out.set(Some((armed_at, task_scheduler.is_physical.get())));
         });
         (seen.get().unwrap(), sink.sent.borrow().clone())
     }
@@ -195,7 +211,7 @@ mod tests {
                 started,
                 value,
                 task_scheduler.now(),
-                task_scheduler.is_physical(),
+                task_scheduler.is_physical.get(),
             )));
         });
         worker.join().unwrap();
@@ -227,7 +243,7 @@ mod tests {
             let value = result.await.unwrap();
             out.set(Some((
                 task_scheduler.now(),
-                task_scheduler.is_physical(),
+                task_scheduler.is_physical.get(),
                 value,
             )));
         });
@@ -267,7 +283,7 @@ mod tests {
         });
         runtime.spawn_internal(async move {
             then.await.unwrap();
-            channel.push(1 * MS, 5);
+            channel.push(1 * MS, 5, false);
             channel.update_remote_ent(Time::FOREVER);
         });
 
@@ -281,7 +297,7 @@ mod tests {
             out.set(Some((
                 arrived,
                 task_scheduler.now(),
-                task_scheduler.is_physical(),
+                task_scheduler.is_physical.get(),
             )));
         });
         later.join().unwrap();
@@ -336,7 +352,7 @@ mod tests {
         let (first, first_channel) = InputPort::local(&scheduler);
         let (second, second_channel) = InputPort::local(&scheduler);
         for channel in [&first_channel, &second_channel] {
-            channel.push(1 * MS, 0);
+            channel.push(1 * MS, 0, false);
             channel.update_remote_ent(Time::FOREVER);
         }
         let node = Node {
@@ -367,8 +383,8 @@ mod tests {
     fn every_due_timestamp_is_completed_before_the_node_waits() {
         let (_runtime, scheduler, sink) = node_rig();
         let (_port, channel) = InputPort::local(&scheduler);
-        channel.push(1 * S, 1); // Delivery must advance time even when no task is waiting.
-        channel.push(2 * S, 2);
+        channel.push(1 * S, 1, false); // Delivery must advance time even when no task is waiting.
+        channel.push(2 * S, 2, false);
         channel.update_remote_ent(Time::FOREVER);
         let (result, worker) = send_later(7);
         scheduler.run_user(async move {
@@ -422,7 +438,7 @@ mod tests {
             out.set(Some((
                 value,
                 task_scheduler.now(),
-                task_scheduler.is_physical(),
+                task_scheduler.is_physical.get(),
             )));
             done.send(()).unwrap();
         });
@@ -452,7 +468,10 @@ mod tests {
                 Poll::Pending
             })
             .await;
-            out.set(Some((task_scheduler.now(), task_scheduler.is_physical())));
+            out.set(Some((
+                task_scheduler.now(),
+                task_scheduler.is_physical.get(),
+            )));
         });
         // Resume wakes poll at the current timestamp without physical deferral.
         assert_eq!(seen.get(), Some((Time::ZERO, false)));
@@ -496,6 +515,54 @@ mod tests {
     }
 
     #[test]
+    fn a_value_that_has_reached_the_node_when_the_maxwait_ends_is_not_late() {
+        let scheduler = NodeScheduler::realtime(Time::ZERO);
+        let (port, channel) = InputPort::local(&scheduler);
+        channel.maxwait.set(Some(HOUR));
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+
+        // The value travels over a socket, as the frames of a connection do.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut sender_socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (receiver_socket, _) = listener.accept().unwrap();
+        receiver_socket.set_nonblocking(true).unwrap();
+        let receiver_descriptor = receiver_socket.as_raw_fd();
+        let mut receiver_socket = AsyncFd::new(receiver_socket).unwrap();
+        scheduler.runtime.spawn_internal(async move {
+            let mut value = [0u8; 1];
+            receiver_socket.read_exact(&mut value).await.unwrap();
+            channel.push(1 * MS, value[0] as i64, false);
+        });
+
+        let seen = Rc::new(Cell::new(None));
+        let out = seen.clone();
+        scheduler.spawn(async move {
+            let woke_at = node.wait(1 * MS).await;
+            out.set(Some((woke_at, port.get().map(|value| *value))));
+        });
+        // The node waits at 1ms for its sender, which has promised nothing.
+        scheduler.run_until_idle();
+        assert_eq!(scheduler.now(), Time::ZERO);
+
+        sender_socket.write_all(&[7]).unwrap();
+        let mut readable = libc::pollfd {
+            fd: receiver_descriptor,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: The descriptor is open: the task above holds its socket.
+        assert_eq!(unsafe { libc::poll(&mut readable, 1, 60_000) }, 1);
+
+        // The maxwait is over, and the node has not yet read the value from the socket.
+        scheduler.set_physical_now(2 * HOUR);
+        scheduler.run_until_idle();
+        assert_eq!(seen.get(), Some((1 * MS, Some(7))));
+        assert_eq!(scheduler.now(), 1 * MS);
+    }
+
+    #[test]
     fn an_unrelated_advance_does_not_absorb_a_deferred_task() {
         let (runtime, scheduler, _sink) = node_rig();
         let (a, a_channel) = InputPort::local(&scheduler);
@@ -512,7 +579,7 @@ mod tests {
         });
         runtime.spawn_internal(async move {
             then.await.unwrap();
-            b_channel.push(3 * MS, 1);
+            b_channel.push(3 * MS, 1, false);
             b_channel.update_remote_ent(Time::FOREVER);
         });
 
@@ -526,7 +593,7 @@ mod tests {
             out.set(Some((
                 value,
                 task_scheduler.now(),
-                task_scheduler.is_physical(),
+                task_scheduler.is_physical.get(),
             )));
         });
         worker.join().unwrap();
@@ -557,7 +624,7 @@ mod tests {
             out.set(Some((
                 value,
                 task_scheduler.now(),
-                task_scheduler.is_physical(),
+                task_scheduler.is_physical.get(),
             )));
         });
         let (value, at, physical) = seen.get().unwrap();

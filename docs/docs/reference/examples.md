@@ -22,6 +22,7 @@ Run one with `python python/examples/<name>.py` from the repository.
 | [`same_timestamp.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/same_timestamp.py) | A node that receives values and also sends one of its own. |
 | [`action.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/action.py) | Keyboard input from a thread, through an action. |
 | [`ping_pong.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/ping_pong.py) | A loop of connections with a delay. |
+| [`maxwait.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/maxwait.py) | A receiver that goes on without a slow sender, and the late value that follows. |
 | [`physical.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/physical.py) | A loop closed by a physical connection. |
 | [`serializer.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/serializer.py) | A connection with its own serializer. |
 | [`shutdown.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/shutdown.py) | Shutting down every node at one timestamp. |
@@ -47,6 +48,7 @@ Run one with `cargo run --example <name>`.
 | [`action.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/action.rs) | Input from a thread, through an action. |
 | [`foreign.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/foreign.rs) | Awaiting a future of another runtime. |
 | [`ping_pong.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/ping_pong.rs) | A loop of connections with a delay. |
+| [`maxwait.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/maxwait.rs) | A receiver that goes on without a slow sender, and the late value that follows. |
 | [`physical.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/physical.rs) | A loop closed by a physical connection. |
 | [`serializer.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/serializer.rs) | A connection with its own serializer. |
 | [`shutdown.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/shutdown.rs) | Shutting down every node at one timestamp. |

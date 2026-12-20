@@ -15,17 +15,35 @@ use crate::serializer::Serializer;
 use crate::time::Time;
 use crate::transport::Transport;
 
+/// A value that an input channel holds.
+struct InputValue<T> {
+    value: T,
+    /// The timestamp that the value was sent for. The node handles a late value at a later
+    /// timestamp.
+    timestamp: Time,
+    /// The value follows from a physical event, so no promise covers it.
+    is_physical: bool,
+}
+
 /// Buffers incoming values until the scheduler delivers their timestamps. An input port has one,
 /// which its connection feeds, and an action has one, which the threads of its program feed.
 pub(crate) struct InputChannel<T> {
-    /// The values still to deliver, by timestamp; the flag marks a physical value.
-    queue: RefCell<BTreeMap<Time, (T, bool)>>,
-    /// The last delivered value and its timestamp.
-    latest: RefCell<Option<(Time, T)>>,
+    /// The values still to deliver, by the timestamp at which the node handles each.
+    queue: RefCell<BTreeMap<Time, InputValue<T>>>,
+    /// The last delivered value and the timestamp at which the node handled it.
+    latest: RefCell<Option<(Time, InputValue<T>)>>,
     /// Each waiting task has a Resume waker for values and a Physical waker for closure.
     /// The tasks wake in the order they were spawned.
     waiters: RefCell<BTreeMap<TaskId, (Waker, Waker)>>,
     remote_ent: Cell<Time>,
+    /// How long the node waits on the wall clock for the connection's sender before it handles
+    /// a timestamp without it; `None` is without limit.
+    pub(crate) maxwait: Cell<Option<Time>>,
+    /// The timestamp that the connection sent its last value for.
+    last_sent_timestamp: Cell<Time>,
+    /// The node's current timestamp: a value is late when the node is at or past the timestamp
+    /// that the value was sent for.
+    handled_timestamp: Cell<Time>,
     closed: Cell<bool>,
 }
 
@@ -36,43 +54,75 @@ impl<T> InputChannel<T> {
             latest: RefCell::new(None),
             waiters: RefCell::new(BTreeMap::new()),
             remote_ent: Cell::new(Time::ZERO),
+            maxwait: Cell::new(None),
+            last_sent_timestamp: Cell::new(Time::NEVER),
+            handled_timestamp: Cell::new(Time::ZERO),
             closed: Cell::new(false),
         }
     }
 
-    fn latest_timestamp(&self) -> Time {
+    /// The timestamp at which the node handled the latest value.
+    fn latest_handling_timestamp(&self) -> Time {
         self.latest
             .borrow()
             .as_ref()
-            .map_or(Time::NEVER, |(timestamp, _)| *timestamp)
+            .map_or(Time::NEVER, |(handling_timestamp, _)| *handling_timestamp)
     }
 
-    /// Return the latest received timestamp, including values still queued.
-    fn last_received(&self) -> Time {
-        self.queue
-            .borrow()
-            .last_key_value()
-            .map_or_else(|| self.latest_timestamp(), |(timestamp, _)| *timestamp)
-    }
-
-    pub(crate) fn push(&self, timestamp: Time, value: T) {
+    /// Queue a value that the connection sent for `timestamp`; `is_physical` tells that the
+    /// sender's timestamp followed from a physical event.
+    ///
+    /// The node handles the value at `timestamp`, or one microstep after its current timestamp
+    /// if the value is late.
+    pub(crate) fn push(&self, timestamp: Time, value: T, is_physical: bool) {
         assert!(
-            timestamp >= self.remote_ent.get(),
+            is_physical || timestamp >= self.remote_ent.get(),
             "connection broke its ENT promise: {timestamp} arrived after promising {}",
             self.remote_ent.get()
         );
         assert!(
-            timestamp > self.last_received(),
-            "connection delivered a logical value at {timestamp} behind one at {}",
-            self.last_received()
+            timestamp > self.last_sent_timestamp.get(),
+            "connection delivered a value at {timestamp} behind one at {}",
+            self.last_sent_timestamp.get()
         );
-        self.queue.borrow_mut().insert(timestamp, (value, false));
+        self.last_sent_timestamp.set(timestamp);
+        let mut queue = self.queue.borrow_mut();
+        let handled_timestamp = self.handled_timestamp.get();
+        let mut handling_timestamp = match timestamp > handled_timestamp {
+            true => timestamp,
+            // Every value that waits is late too, and was sent before this one.
+            false => queue
+                .last_key_value()
+                .map_or(handled_timestamp, |(last_queued, _)| *last_queued)
+                .next_microstep(),
+        };
+        let mut input_value = InputValue {
+            value,
+            timestamp,
+            is_physical,
+        };
+        // A value that is not late takes its own timestamp, and each late value that waits at or
+        // after it moves one microstep on.
+        while let Some(late_value) = queue.insert(handling_timestamp, input_value) {
+            handling_timestamp = handling_timestamp.next_microstep();
+            input_value = late_value;
+        }
     }
 
-    /// Queue a physical value, moving its timestamp forward when needed to preserve arrival order.
+    /// Queue a physical value, which gets `timestamp` on arrival; a later timestamp if needed to
+    /// preserve arrival order.
     pub(crate) fn push_physical(&self, timestamp: Time, value: T) {
-        let timestamp = timestamp.max(self.last_received().next_microstep());
-        let taken = self.queue.borrow_mut().insert(timestamp, (value, true));
+        let mut queue = self.queue.borrow_mut();
+        let last_received = queue
+            .last_key_value()
+            .map_or_else(|| self.latest_handling_timestamp(), |(queued, _)| *queued);
+        let timestamp = timestamp.max(last_received.next_microstep());
+        let input_value = InputValue {
+            value,
+            timestamp,
+            is_physical: true,
+        };
+        let taken = queue.insert(timestamp, input_value);
         assert!(taken.is_none(), "two values at {timestamp}");
     }
 
@@ -96,20 +146,23 @@ impl<T> InputChannel<T> {
         }
     }
 
-    /// The value delivered at the timestamp `now`, if any.
+    /// The value that the node handles at the timestamp `now`, if any.
     pub(crate) fn get(&self, now: Time) -> Option<Ref<'_, T>> {
-        self.latest()
-            .and_then(|(value, timestamp)| (timestamp == now).then_some(value))
+        (self.latest_handling_timestamp() == now)
+            .then(|| self.latest().map(|(value, _)| value))
+            .flatten()
     }
 
-    /// The latest value delivered, and its timestamp.
+    /// The latest value delivered, and the timestamp that it was sent for.
     pub(crate) fn latest(&self) -> Option<(Ref<'_, T>, Time)> {
-        let timestamp = self.latest_timestamp();
-        Ref::filter_map(self.latest.borrow(), |latest| {
-            latest.as_ref().map(|(_, value)| value)
+        let latest = Ref::filter_map(self.latest.borrow(), |latest| {
+            latest.as_ref().map(|(_, input_value)| input_value)
+        });
+        latest.ok().map(|input_value| {
+            let timestamp = input_value.timestamp;
+            let value = Ref::map(input_value, |input_value| &input_value.value);
+            (value, timestamp)
         })
-        .ok()
-        .map(|value| (value, timestamp))
     }
 
     /// True once the channel has closed and delivered every value.
@@ -117,17 +170,18 @@ impl<T> InputChannel<T> {
         self.closed.get() && self.queue.borrow().is_empty()
     }
 
-    /// Wait for a value after `called_at`; return `None` when the channel has drained.
+    /// Wait for a value that the node handles after `called_at`; return `None` when the channel
+    /// has drained.
     pub(crate) fn wait(
         &self,
         called_at: Time,
     ) -> impl Future<Output = Option<(Ref<'_, T>, Time)>> + Unpin {
         assert!(
-            self.latest_timestamp() <= called_at,
+            self.latest_handling_timestamp() <= called_at,
             "latest timestamp is in the future"
         );
         std::future::poll_fn(move |cx| {
-            if self.latest_timestamp() > called_at {
+            if self.latest_handling_timestamp() > called_at {
                 return Poll::Ready(self.latest());
             };
             if self.drained() {
@@ -147,34 +201,53 @@ impl<T> InputChannel<T> {
 
 impl<T> EventSource for InputChannel<T> {
     fn ent(&self) -> Time {
+        // The earliest timestamp at which the node can handle a value that is yet to arrive.
+        let earliest_arrival = match self.maxwait.get() {
+            // A node that went on without its sender is past the sender's promise. A value that
+            // the sender then sends is late, and the node handles it after its current timestamp.
+            Some(_) => self
+                .remote_ent
+                .get()
+                .max(self.handled_timestamp.get().next_microstep()),
+            None => self.remote_ent.get(),
+        };
         // ENT is the earlier of the first queued logical value and the upstream promise.
         self.queue
             .borrow()
             .iter()
-            .find(|(_, (_, physical))| !physical)
-            .map_or(Time::FOREVER, |(timestamp, _)| *timestamp)
-            .min(self.remote_ent.get())
+            .find(|(_, input_value)| !input_value.is_physical)
+            .map_or(Time::FOREVER, |(handling_timestamp, _)| *handling_timestamp)
+            .min(earliest_arrival)
     }
 
-    /// Return the first queued timestamp once earlier logical arrivals are ruled out.
     fn next_event_timestamp(&self) -> Option<Time> {
         let queue = self.queue.borrow();
-        let (head, (_, physical)) = queue.first_key_value()?;
-        (!physical || *head < self.remote_ent.get()).then_some(*head)
+        queue
+            .first_key_value()
+            .map(|(first_queued, _)| *first_queued)
+    }
+
+    fn remote_ent(&self) -> Time {
+        self.remote_ent.get()
+    }
+
+    fn maxwait(&self) -> Option<Time> {
+        self.maxwait.get()
     }
 
     fn wake_wakers(&self, time: Time) -> bool {
-        let mut physical = false;
+        self.handled_timestamp.set(time);
+        let mut is_physical = false;
         let mut delivered = false;
         {
             let mut queue = self.queue.borrow_mut();
             while queue
                 .first_key_value()
-                .is_some_and(|(timestamp, _)| *timestamp <= time)
+                .is_some_and(|(handling_timestamp, _)| *handling_timestamp <= time)
             {
-                let (timestamp, (value, is_physical)) = queue.pop_first().unwrap();
-                *self.latest.borrow_mut() = Some((timestamp, value));
-                physical |= is_physical;
+                let (handling_timestamp, input_value) = queue.pop_first().unwrap();
+                is_physical |= input_value.is_physical;
+                *self.latest.borrow_mut() = Some((handling_timestamp, input_value));
                 delivered = true;
             }
         }
@@ -183,7 +256,7 @@ impl<T> EventSource for InputChannel<T> {
                 logical.wake();
             }
         }
-        physical
+        is_physical
     }
 }
 
@@ -212,7 +285,8 @@ impl<T> InputPort<T> {
         self.channel.get(self.scheduler.now())
     }
 
-    /// The latest value delivered, and its timestamp.
+    /// The latest value delivered, and the timestamp that it was sent for. A late value has a
+    /// timestamp before the one at which the node handles it.
     pub fn latest(&self) -> Option<(Ref<'_, T>, Time)> {
         self.channel.latest()
     }
@@ -222,8 +296,8 @@ impl<T> InputPort<T> {
         self.channel.drained()
     }
 
-    /// Wait for a value after this call's timestamp; return `None` when the input closes and
-    /// drains.
+    /// Wait for a value after this call's timestamp, and return it as `latest` does; return
+    /// `None` when the input closes and drains.
     pub fn wait(&self) -> impl Future<Output = Option<(Ref<'_, T>, Time)>> + Unpin {
         self.channel.wait(self.scheduler.now())
     }
@@ -353,7 +427,7 @@ mod tests {
         ch.update_remote_ent(1 * S);
         assert_eq!(ch.ent(), 1 * S);
 
-        ch.push(2 * S, 42);
+        ch.push(2 * S, 42, false);
         // The upstream may still send a logical value before the queued value.
         assert_eq!(ch.ent(), 1 * S);
 
@@ -361,20 +435,25 @@ mod tests {
         assert_eq!(ch.ent(), 2 * S); // The first queued value now determines ENT.
     }
 
+    /// The latest value that a channel delivered, and the timestamp that it was sent for.
+    fn latest(ch: &InputChannel<i64>) -> Option<(i64, Time)> {
+        ch.latest().map(|(value, timestamp)| (*value, timestamp))
+    }
+
     #[test]
     fn latch_folds_timestamps_up_to_time() {
         let ch = channel();
-        ch.push(1 * S, 1);
-        ch.push(2 * S, 2);
-        ch.push(3 * S, 3);
+        ch.push(1 * S, 1, false);
+        ch.push(2 * S, 2, false);
+        ch.push(3 * S, 3, false);
 
         ch.wake_wakers(2 * S);
         // The latest value through 2s is retained.
-        assert_eq!(*ch.latest.borrow(), Some((2 * S, 2)));
+        assert_eq!(latest(&ch), Some((2, 2 * S)));
         assert_eq!(ch.queue.borrow().len(), 1); // The 3s value remains queued.
 
         ch.wake_wakers(2 * S); // Repeating delivery at the same timestamp has no effect.
-        assert_eq!(*ch.latest.borrow(), Some((2 * S, 2)));
+        assert_eq!(latest(&ch), Some((2, 2 * S)));
     }
 
     #[test]
@@ -382,75 +461,195 @@ mod tests {
     fn a_push_before_the_promise_is_a_connection_bug() {
         let ch = channel();
         ch.update_remote_ent(2 * S);
-        ch.push(1 * S, 2);
+        ch.push(1 * S, 2, false);
+    }
+
+    #[test]
+    #[should_panic(expected = "behind one at")]
+    fn a_value_sent_for_no_later_timestamp_than_the_one_before_it_is_a_connection_bug() {
+        let ch = channel();
+        ch.push(3 * S, 1, false);
+        ch.push(3 * S, 2, false);
     }
 
     #[test]
     fn a_physical_value_never_overtakes_an_earlier_one() {
         let ch = channel();
-        ch.push(5 * S, 50);
+        ch.push_physical(5 * S, 50);
         // Arrival order moves this physical value past the earlier 5s value.
         ch.push_physical(3 * S, 30);
 
         ch.wake_wakers(5 * S);
-        assert_eq!(*ch.latest.borrow(), Some((5 * S, 50)));
+        assert_eq!(latest(&ch), Some((50, 5 * S)));
         ch.wake_wakers((5 * S).next_microstep());
-        assert_eq!(*ch.latest.borrow(), Some(((5 * S).next_microstep(), 30)));
+        // The value has the timestamp at which the node handles it.
+        assert_eq!(latest(&ch), Some((30, (5 * S).next_microstep())));
     }
 
     #[test]
     fn a_physical_value_at_a_taken_timestamp_takes_the_next_microstep() {
         let ch = channel();
-        ch.push(3 * S, 1);
+        ch.push_physical(3 * S, 1);
         ch.push_physical(3 * S, 2);
 
         ch.wake_wakers(3 * S);
-        // Logical values retain their sender's timestamp.
-        assert_eq!(*ch.latest.borrow(), Some((3 * S, 1)));
+        assert_eq!(latest(&ch), Some((1, 3 * S)));
         ch.wake_wakers((3 * S).next_microstep());
-        assert_eq!(*ch.latest.borrow(), Some(((3 * S).next_microstep(), 2)));
+        assert_eq!(latest(&ch), Some((2, (3 * S).next_microstep())));
     }
 
     #[test]
-    #[should_panic(expected = "behind one at")]
-    fn a_logical_value_behind_a_physical_one_is_a_connection_bug() {
+    fn a_value_that_is_not_late_is_handled_at_the_timestamp_it_was_sent_for() {
         let ch = channel();
-        ch.push_physical(3 * S, 2);
-        // A logical value cannot arrive behind an earlier value on the same connection.
-        ch.push(3 * S, 1);
+        ch.wake_wakers(5 * S); // The node is at 5s.
+        ch.push(6 * S, 60, false);
+        assert_eq!(ch.next_event_timestamp(), Some(6 * S));
+
+        ch.wake_wakers(6 * S);
+        assert_eq!(latest(&ch), Some((60, 6 * S)));
+        assert_eq!(ch.get(6 * S).as_deref(), Some(&60));
     }
 
     #[test]
-    fn a_logical_head_is_ready_regardless_of_the_promise() {
+    fn a_late_value_is_handled_one_microstep_after_the_current_timestamp() {
         let ch = channel();
-        ch.push(1 * S, 1); // Ordered delivery rules out an earlier logical value.
-        assert_eq!(ch.next_event_timestamp(), Some(1 * S));
+        let current_timestamp = (5 * S).next_microstep();
+        ch.wake_wakers(current_timestamp);
+        ch.push(3 * S, 30, false);
+        assert_eq!(
+            ch.next_event_timestamp(),
+            Some(current_timestamp.next_microstep())
+        );
     }
 
     #[test]
-    fn a_physical_head_waits_for_the_logical_promise() {
+    fn a_value_sent_for_the_current_timestamp_is_late() {
         let ch = channel();
-        ch.push_physical(3 * S, 7);
-        ch.update_remote_ent(2 * S); // The upstream may still send a logical value before 3s.
-        assert_eq!(ch.next_event_timestamp(), None);
-        assert_eq!(ch.ent(), 2 * S);
+        ch.wake_wakers(5 * S);
+        ch.push(5 * S, 50, false);
+        assert_eq!(ch.next_event_timestamp(), Some((5 * S).next_microstep()));
+    }
 
-        ch.update_remote_ent(4 * S); // The new ENT rules out logical values at or before 3s.
-        assert_eq!(ch.next_event_timestamp(), Some(3 * S));
-        assert_eq!(ch.ent(), 4 * S); // The physical value does not lower ENT.
+    #[test]
+    fn a_late_value_keeps_the_timestamp_that_it_was_sent_for() {
+        let ch = channel();
+        ch.wake_wakers(5 * S);
+        ch.push(3 * S, 30, false);
+
+        let handled_at = (5 * S).next_microstep();
+        ch.wake_wakers(handled_at);
+        assert_eq!(latest(&ch), Some((30, 3 * S)));
+        // The value is present at the timestamp at which the node handles it.
+        assert_eq!(ch.get(handled_at).as_deref(), Some(&30));
+        assert!(ch.get(3 * S).is_none());
+    }
+
+    /// Deliver the queued values of a channel one timestamp at a time; return each value with
+    /// the timestamp at which the node handles it.
+    fn handled(ch: &InputChannel<i64>) -> Vec<(i64, Time)> {
+        let mut handled = Vec::new();
+        while let Some(handling_timestamp) = ch.next_event_timestamp() {
+            ch.wake_wakers(handling_timestamp);
+            handled.push((*ch.get(handling_timestamp).unwrap(), handling_timestamp));
+        }
+        handled
+    }
+
+    /// The timestamp `microsteps` after 5s.
+    fn after_5s(microsteps: usize) -> Time {
+        (0..microsteps).fold(5 * S, |timestamp, _| timestamp.next_microstep())
+    }
+
+    #[test]
+    fn late_values_are_handled_in_the_order_sent_one_microstep_apart() {
+        let ch = channel();
+        ch.wake_wakers(5 * S);
+        ch.push(1 * S, 10, false);
+        ch.push(2 * S, 20, false);
+        ch.push(3 * S, 30, false);
+        assert_eq!(
+            handled(&ch),
+            [(10, after_5s(1)), (20, after_5s(2)), (30, after_5s(3))]
+        );
+    }
+
+    #[test]
+    fn a_late_value_follows_the_late_values_that_still_wait() {
+        let ch = channel();
+        ch.wake_wakers(5 * S);
+        ch.push(1 * S, 10, false);
+        ch.push(2 * S, 20, false);
+        ch.wake_wakers(after_5s(1)); // The node handles the first late value.
+        ch.push(3 * S, 30, false);
+        assert_eq!(handled(&ch), [(20, after_5s(2)), (30, after_5s(3))]);
+    }
+
+    #[test]
+    fn a_late_value_at_the_timestamp_of_a_value_that_is_not_late_moves_one_microstep_on() {
+        let ch = channel();
+        ch.wake_wakers(5 * S);
+        ch.push(1 * S, 10, false);
+        ch.push(2 * S, 20, false);
+        ch.push(3 * S, 30, false);
+        // This value is not late, and its timestamp is the one that the second late value has.
+        ch.push(after_5s(2), 52, false);
+        assert_eq!(
+            handled(&ch),
+            [
+                (10, after_5s(1)),
+                (52, after_5s(2)),
+                (20, after_5s(3)),
+                (30, after_5s(4))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_physical_value_waits_in_the_channel_without_lowering_ent() {
+        let ch = channel();
+        ch.wake_wakers(5 * S);
+        ch.update_remote_ent(10 * S);
+        // The sender did not promise this value, which it sent at a physical timestamp.
+        ch.push(3 * S, 30, true);
+        assert_eq!(ch.next_event_timestamp(), Some(after_5s(1)));
+        assert_eq!(ch.ent(), 10 * S);
+
+        ch.push(7 * S, 70, true); // A physical value that is not late.
+        assert_eq!(ch.ent(), 10 * S);
+        assert!(ch.wake_wakers(after_5s(1))); // The timestamp of a physical value is physical.
     }
 
     #[test]
     fn ent_promises_only_logical_events() {
         let ch = channel();
-        ch.push_physical(3 * S, 30); // This frame carries a physical value.
+        ch.push(3 * S, 30, true); // This frame carries a physical value.
         ch.update_remote_ent(5 * S);
-        ch.push(7 * S, 70); // The next frame carries a logical value.
+        ch.push(7 * S, 70, false); // The next frame carries a logical value.
         ch.update_remote_ent(10 * S);
 
         // The physical value is delivered before the logical value.
         assert_eq!(ch.next_event_timestamp(), Some(3 * S));
         assert_eq!(ch.ent(), 7 * S); // Only the queued logical value lowers ENT.
+    }
+
+    #[test]
+    fn an_input_with_a_maxwait_promises_nothing_earlier_than_the_timestamp_after_the_current_one() {
+        let ch = channel();
+        ch.maxwait.set(Some(Time::ZERO));
+        ch.update_remote_ent(2 * S);
+        assert_eq!(ch.ent(), 2 * S);
+
+        ch.wake_wakers(5 * S); // The node went on to 5s without the sender.
+        // The sender may still send for 2s, and the node handles that value at (5s, 1).
+        assert_eq!(ch.ent(), after_5s(1));
+
+        ch.push(2 * S, 20, false);
+        assert_eq!(ch.ent(), after_5s(1)); // A late value is a logical event.
+        ch.wake_wakers(after_5s(1));
+        assert_eq!(ch.ent(), after_5s(2));
+
+        ch.update_remote_ent(8 * S); // The sender has caught up.
+        assert_eq!(ch.ent(), 8 * S);
     }
 
     #[test]
@@ -578,7 +777,7 @@ mod tests {
         assert!(seen.borrow().is_empty());
 
         // Receiving a value and its ENT allows the idle scheduler to advance.
-        channel.push(1 * S, 42);
+        channel.push(1 * S, 42, false);
         channel.update_remote_ent(2 * S);
         rig.settle();
         assert_eq!(*seen.borrow(), vec![(42, 1 * S)]);
@@ -606,7 +805,7 @@ mod tests {
         }
         rig.settle();
 
-        channel.push(1 * S, 42);
+        channel.push(1 * S, 42, false);
         channel.update_remote_ent(2 * S);
         rig.settle();
         assert_eq!(*order.borrow(), (0..16).collect::<Vec<_>>());
@@ -628,7 +827,7 @@ mod tests {
         rig.settle();
 
         // The right input may still deliver a value at the left input's queued timestamp.
-        left_ch.push(2 * S, 1);
+        left_ch.push(2 * S, 1, false);
         left_ch.update_remote_ent(4 * S);
         right_ch.update_remote_ent(2 * S);
         rig.scheduler.try_advance();
@@ -662,9 +861,9 @@ mod tests {
         });
         rig.settle();
 
-        left_ch.push(2 * S, 1);
+        left_ch.push(2 * S, 1, false);
         left_ch.update_remote_ent(4 * S);
-        right_ch.push(2 * S, 7);
+        right_ch.push(2 * S, 7, false);
         right_ch.update_remote_ent(4 * S);
         rig.scheduler.try_advance();
         rig.settle();
@@ -689,9 +888,9 @@ mod tests {
         });
         rig.settle();
 
-        right_ch.push(3 * S, 30);
+        right_ch.push(3 * S, 30, false);
         right_ch.update_remote_ent(10 * S);
-        left_ch.push(5 * S, 50);
+        left_ch.push(5 * S, 50, false);
         left_ch.update_remote_ent(10 * S);
         rig.scheduler.try_advance();
         rig.scheduler.try_advance();
@@ -712,7 +911,7 @@ mod tests {
         rig.scheduler.spawn(async move {
             let pending = port.wait();
             // A value may arrive after wait() is called but before its first poll.
-            channel.push(1 * S, 7);
+            channel.push(1 * S, 7, false);
             channel.close();
             scheduler.try_advance();
             *out.borrow_mut() = Some(pending.await.map(|(value, timestamp)| (*value, timestamp)));
@@ -738,8 +937,8 @@ mod tests {
         });
         rig.settle();
 
-        channel.push(1 * S, 1);
-        channel.push(2 * S, 2);
+        channel.push(1 * S, 1, false);
+        channel.push(2 * S, 2, false);
         channel.close(); // Closing the input preserves its queued values.
         rig.settle();
 
@@ -753,7 +952,7 @@ mod tests {
     fn an_input_is_closed_once_its_queue_has_drained() {
         let rig = Rig::new();
         let (port, channel) = rig.port();
-        channel.push(1 * S, 1);
+        channel.push(1 * S, 1, false);
         channel.close();
         assert!(!port.closed()); // The queued value is still to come.
         rig.settle();
@@ -769,7 +968,7 @@ mod tests {
         let (out, scheduler) = (seen.clone(), rig.scheduler.clone());
         rig.scheduler.spawn(async move {
             assert!(port.wait().await.is_none());
-            out.set(Some((scheduler.now(), scheduler.is_physical())));
+            out.set(Some((scheduler.now(), scheduler.is_physical.get())));
         });
         rig.settle(); // The waiter is suspended at the initial timestamp.
 
@@ -810,13 +1009,13 @@ mod tests {
         channel.update_remote_ent(4 * S);
         rig.scheduler.try_advance();
         assert_eq!(rig.scheduler.now(), 3 * S);
-        assert!(rig.scheduler.is_physical());
+        assert!(rig.scheduler.is_physical.get());
 
-        channel.push(5 * S, 1);
+        channel.push(5 * S, 1, false);
         channel.update_remote_ent(6 * S);
         rig.scheduler.try_advance();
         assert_eq!(rig.scheduler.now(), 5 * S);
         // A later logical event clears the timestamp's physical flag.
-        assert!(!rig.scheduler.is_physical());
+        assert!(!rig.scheduler.is_physical.get());
     }
 }

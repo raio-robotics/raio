@@ -80,12 +80,6 @@ fn physical_now() -> PyResult<PyTime> {
     Ok(PyTime(running()?.node.physical_now()))
 }
 
-/// True if the current timestamp was caused by an event from outside the node.
-#[pyfunction]
-fn is_physical() -> PyResult<bool> {
-    Ok(running()?.node.is_physical())
-}
-
 /// Wait for a logical duration and return the new timestamp.
 #[pyfunction]
 fn wait(duration: &PyTime) -> PyResult<Awaitable> {
@@ -124,7 +118,6 @@ fn request_shutdown_after(delay: &PyTime) -> PyResult<()> {
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(now, module)?)?;
     module.add_function(wrap_pyfunction!(physical_now, module)?)?;
-    module.add_function(wrap_pyfunction!(is_physical, module)?)?;
     module.add_function(wrap_pyfunction!(wait, module)?)?;
     module.add_function(wrap_pyfunction!(request_shutdown, module)?)?;
     module.add_function(wrap_pyfunction!(request_shutdown_after, module)?)?;

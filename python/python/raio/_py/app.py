@@ -21,7 +21,7 @@ from .utils import end_processes, flush_output
 
 T = TypeVar("T")
 
-# (source, target, delay, serializer, physical) of every connection made in this process
+# (source, target, delay, maxwait, serializer, physical) of every connection made in this process
 _connections = []
 
 
@@ -30,13 +30,19 @@ def connect(
     target: InputPort[T],
     *,
     delay: Time = Time.ZERO,
+    maxwait: Time | None = None,
     serializer: Serializer[T] | None = None,
     physical: bool = False,
 ) -> None:
     """Send every value of an output port to an input port, shifted by a logical delay.
 
+    With a maxwait, the receiver handles a timestamp once the sender can send nothing at or
+    before it, or once the wall clock has reached the timestamp plus the maxwait. A value is
+    late when the receiver is at or past the timestamp that the value was sent for: the receiver
+    handles it one microstep after its current timestamp, and the value keeps its own timestamp.
+
     A physical connection gives each value a timestamp from the receiver's clock when it
-    arrives, and the receiver never waits for the sender. It takes no delay.
+    arrives, and the receiver never waits for the sender. It takes no delay and no maxwait.
     """
     if not isinstance(source, OutputPort) or source._node is None:
         raise ValueError(f"connect needs an output port of a node instance, got {source!r}")
@@ -44,7 +50,9 @@ def connect(
         raise ValueError(f"connect needs an input port of a node instance, got {target!r}")
     if not isinstance(delay, Time) or delay < Time.ZERO:
         raise ValueError("a connection delay is a Time of zero or more")
-    _connections.append((source, target, delay, serializer, physical))
+    if maxwait is not None and (not isinstance(maxwait, Time) or maxwait < Time.ZERO):
+        raise ValueError("a connection maxwait is a Time of zero or more")
+    _connections.append((source, target, delay, maxwait, serializer, physical))
 
 
 def run(*nodes: Node, fast_forward: bool = False) -> None:
@@ -104,7 +112,7 @@ def _wire(node_ids):
     connections = []
     # (port, name, serializer) for the ports of each node, by the node's id.
     serializers = {node_id: [] for node_id in node_ids.values()}
-    for source, target, delay, serializer, physical in _connections:
+    for source, target, delay, maxwait, serializer, physical in _connections:
         ends = (id(source._node) in node_ids, id(target._node) in node_ids)
         if ends == (False, False):
             continue  # A connection of another app.
@@ -112,7 +120,7 @@ def _wire(node_ids):
             raise ValueError(f"{source!r} feeds {target!r}, but only one of their nodes is run")
         source_node, target_node = node_ids[id(source._node)], node_ids[id(target._node)]
         connections.append(
-            (source_node, source._index, target_node, target._index, delay, physical)
+            (source_node, source._index, target_node, target._index, delay, maxwait, physical)
         )
         rust = [isinstance(port._node, RustNode) for port in (source, target)]
         if serializer is not None and all(rust):

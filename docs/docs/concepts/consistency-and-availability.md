@@ -22,6 +22,12 @@ A connection with a **delay** is still deterministic, but the receiver may run a
 
 A delay suits a slow sender that feeds a fast loop. Suppose a planner takes tens of milliseconds to compute and feeds a control loop that must not stall. A delay on the planner's output, longer than the planner's slowest step, lets the control loop keep its rate. The control loop then acts on a plan that is one delay old.
 
+## Maxwait
+
+A connection with a **maxwait** is consistent for as long as its sender keeps up, and available when it does not. The receiver waits for the sender no longer than the maxwait on the wall clock. A value is late when the receiver is at or past the timestamp that the value was sent for: the receiver handles it at a later timestamp, and which values are late differs between runs.
+
+A maxwait suits a sender that is fast enough most of the time. A control loop that takes its plan over a connection with a maxwait of `10ms` is held back by at most `10ms` when the planner is slow, and it can tell a late plan by its timestamp.
+
 ## Physical Connections
 
 A **physical connection** is fully available: the receiver never waits for the sender. Each value gets its timestamp from the receiver's wall clock when it arrives, so the timestamps differ between runs.

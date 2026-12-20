@@ -162,13 +162,18 @@ impl Runtime {
         })
     }
 
-    /// Wake the tasks whose I/O is ready or whose timers are due, without waiting. A runtime
+    /// Wake the tasks whose I/O is ready or whose timers are due, without waiting.
+    pub(crate) fn poll_io_now(&self) {
+        let now = Instant::now();
+        Driver::with(|driver| driver.wait(Some(now))).expect("the I/O poller failed");
+        self.io_polled.set(now);
+    }
+
+    /// Call `poll_io_now` if the last look for ready I/O is at least a poll period ago. A runtime
     /// that never waits calls this between its tasks; most calls return at once.
     pub(crate) fn poll_io(&self) {
-        let now = Instant::now();
-        if now.duration_since(self.io_polled.get()) >= IO_POLL_PERIOD {
-            Driver::with(|driver| driver.wait(Some(now))).expect("the I/O poller failed");
-            self.io_polled.set(now);
+        if self.io_polled.get().elapsed() >= IO_POLL_PERIOD {
+            self.poll_io_now();
         }
     }
 

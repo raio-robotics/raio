@@ -5,7 +5,8 @@
 //! timestamp only once none of its inputs can still bring an earlier value. So every run of an
 //! app sees the same events in the same order, however fast each process happens to be. What
 //! comes from outside the app, such as an [`app::Action`] or the future of another runtime, gets
-//! its timestamp from the wall clock and is marked physical.
+//! its timestamp from the wall clock. A connection with a maxwait limits how long its receiver
+//! waits for its sender on the wall clock.
 //!
 //! ```no_run
 //! use raio::app::{App, Builder, InputPort, Node, OutputPort, Ports, node};

@@ -310,6 +310,7 @@ mod tests {
                 from: port(1),
                 to: port(2),
                 delay: Time::ZERO,
+                maxwait: None,
                 physical: false,
             }],
         };

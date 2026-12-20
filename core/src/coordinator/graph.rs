@@ -26,6 +26,9 @@ pub struct Connection {
     pub from: PortId,
     pub to: PortId,
     pub delay: Time,
+    /// How long the receiver waits on the wall clock for the sender before it handles a
+    /// timestamp without it; `None` is without limit.
+    pub maxwait: Option<Time>,
     /// The receiver gives each value a timestamp from its own clock and never waits for the
     /// sender.
     pub physical: bool,
@@ -43,8 +46,8 @@ impl Graph {
     /// Check the graph against the registered ports and return each node's wiring.
     ///
     /// A connection goes from an output to an input, the output has the serializer and the
-    /// transport that the input uses, and every input has exactly one connection. A physical
-    /// connection has no delay.
+    /// transport that the input uses, and every input has exactly one connection. A maxwait is
+    /// zero or more. A physical connection has no delay and no maxwait.
     ///
     /// An input starts with the earliest timestamp that its connection can deliver.
     pub(crate) fn wire(
@@ -88,6 +91,17 @@ impl Graph {
                     "input {to} has a physical connection with a delay; it takes none"
                 ));
             }
+            if connection.physical && connection.maxwait.is_some() {
+                return Err(format!(
+                    "input {to} has a physical connection with a maxwait; it takes none"
+                ));
+            }
+            if let Some(maxwait) = connection.maxwait.filter(|maxwait| *maxwait < Time::ZERO) {
+                return Err(format!(
+                    "input {to} has a connection with a maxwait of {maxwait}; \
+                     a maxwait is zero or more"
+                ));
+            }
             connected.push(to);
             let wiring = wirings.get_mut(&from.node_id).unwrap();
             wiring
@@ -102,10 +116,11 @@ impl Graph {
                 // A physical connection promises nothing, so its input never holds its node back.
                 true => Time::FOREVER,
                 // No node sends at timestamp 0, which is complete when the app starts.
-                false => Time::ZERO.next_microstep() + connection.delay,
+                false => Time::ZERO.next_microstep().delayed_by(connection.delay),
             };
             let upstream = Upstream {
                 ent,
+                maxwait: connection.maxwait,
                 physical: connection.physical,
             };
             let wiring = wirings.get_mut(&to.node_id).unwrap();
@@ -171,6 +186,7 @@ pub(crate) mod tests {
             from: end(from),
             to: end(to),
             delay: Time::ZERO,
+            maxwait: None,
             physical: false,
         }
     }
@@ -214,11 +230,56 @@ pub(crate) mod tests {
         assert!(wirings[&1].inputs.is_empty()); // The camera has no inputs.
         let logical = |ent| Upstream {
             ent,
+            maxwait: None,
             physical: false,
         };
         // The camera can first send at (0, 1), and a connection without a delay keeps that.
-        assert_eq!(wirings[&2].inputs[&0], logical(Time::ZERO.next_microstep()));
-        assert_eq!(wirings[&3].inputs[&3], logical(10 * MS)); // A delay resets the microstep.
+        let first_sent = Time::ZERO.next_microstep();
+        assert_eq!(wirings[&2].inputs[&0], logical(first_sent));
+        // A delay keeps the microstep.
+        assert_eq!(
+            wirings[&3].inputs[&3],
+            logical(first_sent.delayed_by(10 * MS))
+        );
+    }
+
+    #[test]
+    fn an_input_learns_the_maxwait_of_its_connection() {
+        let mut connections = fan_out();
+        connections[1].maxwait = Some(5 * MS);
+        let wirings = graph(connections).wire(&nodes()).unwrap();
+        assert_eq!(wirings[&2].inputs[&0].maxwait, None); // Without limit, unless one is given.
+        assert_eq!(wirings[&3].inputs[&3].maxwait, Some(5 * MS));
+    }
+
+    #[test]
+    fn a_maxwait_of_zero_is_accepted() {
+        let mut connections = fan_out();
+        connections[1].maxwait = Some(Time::ZERO);
+        let wirings = graph(connections).wire(&nodes()).unwrap();
+        assert_eq!(wirings[&3].inputs[&3].maxwait, Some(Time::ZERO));
+    }
+
+    #[test]
+    fn a_negative_maxwait_is_refused() {
+        let mut connections = fan_out();
+        connections[1].maxwait = Some(Time::ZERO - 1 * MS);
+        assert_eq!(
+            refusal(connections, nodes()),
+            "input port 3 of node 3 has a connection with a maxwait of -1ms; \
+             a maxwait is zero or more"
+        );
+    }
+
+    #[test]
+    fn a_physical_connection_with_a_maxwait_is_refused() {
+        let mut connections = fan_out();
+        connections[1].physical = true;
+        connections[1].maxwait = Some(Time::ZERO);
+        assert_eq!(
+            refusal(connections, nodes()),
+            "input port 3 of node 3 has a physical connection with a maxwait; it takes none"
+        );
     }
 
     #[test]
@@ -228,6 +289,7 @@ pub(crate) mod tests {
         let wirings = graph(connections).wire(&nodes()).unwrap();
         let physical = Upstream {
             ent: Time::FOREVER,
+            maxwait: None,
             physical: true,
         };
         assert_eq!(wirings[&3].inputs[&3], physical);

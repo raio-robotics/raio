@@ -55,6 +55,9 @@ pub struct Downstream {
 pub struct Upstream {
     /// The ENT that the input starts with, before its sender has promised anything.
     pub ent: Time,
+    /// How long the input's node waits on the wall clock for the sender before it handles a
+    /// timestamp without it; `None` is without limit.
+    pub maxwait: Option<Time>,
     /// The values of a physical connection get their timestamps from the receiver's clock.
     pub physical: bool,
 }
@@ -109,7 +112,7 @@ pub enum CoordinatorMessage {
 pub struct Frame {
     pub timestamp: Time,
     pub ent: Time,
-    /// A physical frame may get a later timestamp, which keeps it ahead of the receiver's clock.
+    /// The timestamp follows from a physical event, so no promise of the sender covered it.
     pub physical: bool,
     /// Encoded byte by byte unless the `serde_bytes` feature is on; the bytes sent are the same.
     #[cfg_attr(feature = "serde_bytes", serde(with = "serde_bytes"))]

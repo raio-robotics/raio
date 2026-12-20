@@ -53,6 +53,7 @@ impl App {
             from: from.channel.setting.id,
             to: to.setting.id,
             delay: Time::ZERO,
+            maxwait: None,
             physical: false,
         });
         ConnectionOptions {
@@ -121,8 +122,20 @@ impl<T> ConnectionOptions<'_, T> {
         self
     }
 
+    /// Wait for the sender no longer than this on the wall clock: the receiver handles a
+    /// timestamp once the sender can send nothing at or before it, or once the wall clock has
+    /// reached the timestamp plus this maxwait, which is zero or more.
+    ///
+    /// A value is late when the receiver is at or past the timestamp that the value was sent
+    /// for. The receiver handles it one microstep after its current timestamp, and the value
+    /// keeps its own timestamp.
+    pub fn maxwait(self, maxwait: Time) -> Self {
+        self.connection.maxwait = Some(maxwait);
+        self
+    }
+
     /// Give each value a timestamp from the receiver's clock when it arrives; the receiver never
-    /// waits for the sender. A physical connection takes no delay.
+    /// waits for the sender. A physical connection takes no delay and no maxwait.
     pub fn physical(self) -> Self {
         self.connection.physical = true;
         self
@@ -179,6 +192,7 @@ mod tests {
         assert_eq!(connection.from.to_string(), "port 0 of node 1");
         assert_eq!(connection.to.to_string(), "port 0 of node 2");
         assert_eq!(connection.delay, Time::ZERO);
+        assert_eq!(connection.maxwait, None);
         assert!(!connection.physical);
     }
 
@@ -254,6 +268,14 @@ mod tests {
         app.connect(&out, &other).delay(10 * MS);
         assert_eq!(app.connections.len(), 2);
         assert_eq!(app.connections[1].delay, 10 * MS);
+    }
+
+    #[test]
+    fn a_connection_has_the_maxwait_and_the_delay_it_was_given() {
+        let (mut app, out, input) = pair();
+        app.connect(&out, &input).maxwait(5 * MS).delay(10 * MS);
+        assert_eq!(app.connections[0].maxwait, Some(5 * MS));
+        assert_eq!(app.connections[0].delay, 10 * MS);
     }
 
     #[test]

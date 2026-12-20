@@ -15,11 +15,11 @@ impl NodeScheduler {
         );
         self.now.set(time);
         self.timestamp_complete.set(false);
-        let mut physical = false;
+        let mut is_physical = false;
         for source in self.event_sources.borrow().iter() {
-            physical |= source.wake_wakers(time);
+            is_physical |= source.wake_wakers(time);
         }
-        self.physical.set(physical);
+        self.is_physical.set(is_physical);
     }
 
     /// Send the current timestamp's output and ENT promise exactly once.
@@ -33,7 +33,7 @@ impl NodeScheduler {
             "ENT would be less than timestamp: {ent} < {timestamp}"
         );
         for sink in self.event_sinks.borrow().iter() {
-            sink.send(timestamp, ent, self.physical.get());
+            sink.send(timestamp, ent, self.is_physical.get());
         }
         self.timestamp_complete.set(true);
     }
@@ -48,45 +48,54 @@ impl NodeScheduler {
             .unwrap_or(Time::FOREVER)
     }
 
-    /// Return the earliest event timestamp that every source's ordering constraints permit.
-    pub(super) fn next_safe_timestamp(&self) -> Option<Time> {
+    /// Return the node's earliest event, once each sender has either promised a later timestamp
+    /// or has a maxwait. `None` if the node has no event or waits for a sender without limit.
+    pub(super) fn next_timestamp(&self) -> Option<NextTimestamp> {
         let sources = self.event_sources.borrow();
-        let ready: Vec<Option<Time>> = sources
+        let queued = sources
             .iter()
-            .map(|source| source.next_event_timestamp())
-            .collect();
-        // Each reported timestamp rules out earlier arrivals from that source.
-        let queued = ready.iter().flatten().min().copied();
-        let next = self.shutdown.get().next_timestamp(queued)?;
-        // STAT (safe to advance to): the earliest ENT among the sources that report no timestamp.
-        let stat = sources
+            .filter_map(|source| source.next_event_timestamp())
+            .min();
+        let timestamp = self.shutdown.get().next_timestamp(queued)?;
+        if timestamp <= self.now() {
+            return None;
+        }
+        let mut maxwait = None;
+        // Equality must wait: a sender that promised 2s may still send for 2s.
+        for source in sources
             .iter()
-            .zip(&ready)
-            .filter(|(_, ready)| ready.is_none())
-            .map(|(source, _)| source.ent())
-            .min()
-            .unwrap_or(Time::FOREVER);
-        // Equality must wait: a source with ENT = 2s may still deliver at 2s.
-        (next > self.now() && next < stat).then_some(next)
+            .filter(|source| source.remote_ent() <= timestamp)
+        {
+            let source_maxwait = match self.execution_mode.get() {
+                ExecutionMode::Realtime => source.maxwait()?,
+                // A maxwait is wall-clock time, which FastForward mode does not wait for.
+                ExecutionMode::FastForward => return None,
+            };
+            maxwait = maxwait.max(Some(source_maxwait));
+        }
+        Some(NextTimestamp { timestamp, maxwait })
     }
 
-    /// Return when a timestamp is due on the wall clock, or `None` in FastForward mode.
-    pub(super) fn due(&self, timestamp: Time) -> Option<Instant> {
+    /// Return when the node handles its next timestamp, or `None` in FastForward mode, which does
+    /// not wait for the wall clock.
+    pub(super) fn due(&self, next: &NextTimestamp) -> Option<Instant> {
         match self.execution_mode.get() {
-            ExecutionMode::Realtime => Some(self.start_time.get() + timestamp.duration()),
+            ExecutionMode::Realtime => {
+                let maxwait = next.maxwait.unwrap_or(Time::ZERO);
+                Some(self.start_time.get() + next.timestamp.duration() + maxwait.duration())
+            }
             ExecutionMode::FastForward => None,
         }
     }
 
     /// Advance if the next timestamp is due; return whether time advanced.
-    pub(super) fn advance_if_due(&self, next: Option<Time>) -> bool {
+    pub(super) fn advance_if_due(&self, next: Option<NextTimestamp>) -> bool {
         match next {
-            // A timestamp with no due time is not paced by the wall clock.
-            Some(timestamp) if self.due(timestamp).is_none_or(|due| due <= Instant::now()) => {
-                if self.shutdown.get() == Stage::At(timestamp) {
-                    self.finish_at(timestamp, false);
+            Some(next) if self.due(&next).is_none_or(|due| due <= Instant::now()) => {
+                if self.shutdown.get() == Stage::At(next.timestamp) {
+                    self.finish_at(next.timestamp, false);
                 } else {
-                    self.advance_to(timestamp);
+                    self.advance_to(next.timestamp);
                 }
                 true
             }
@@ -95,17 +104,26 @@ impl NodeScheduler {
     }
 }
 
+/// The timestamp that a node handles next.
+pub(super) struct NextTimestamp {
+    pub(super) timestamp: Time,
+    /// The longest maxwait among the senders that may still send for the timestamp or an earlier
+    /// one. The node waits this long after the wall clock has reached the timestamp, and then
+    /// goes on without them. `None` if every sender has promised a later timestamp.
+    pub(super) maxwait: Option<Time>,
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    use std::time::Duration;
 
     use super::super::testing::{FixedSource, RecordingSink};
     use super::*;
-    use crate::app::Builder;
+    use crate::app::{Builder, InputPort};
+    use crate::node::Node;
     use crate::node::alarms::Alarms;
-    use crate::runtime::Runtime;
-    use crate::time::{MS, S};
+    use crate::time::{HOUR, MS, S};
 
     #[test]
     fn ent_is_the_min_over_all_event_sources() {
@@ -190,7 +208,7 @@ mod tests {
 
         scheduler.try_advance();
         assert_eq!(scheduler.now(), 700 * MS);
-        assert!(!scheduler.is_physical()); // This alarm was created at a logical timestamp.
+        assert!(!scheduler.is_physical.get()); // This alarm was created at a logical timestamp.
 
         drop(alarm); // Completing the wait removes its alarm.
         scheduler.try_advance();
@@ -287,18 +305,238 @@ mod tests {
 
     #[test]
     fn the_default_mode_lets_physical_time_reach_the_timestamp() {
-        let scheduler = NodeScheduler::new(Rc::new(Runtime::new()));
-        let _alarm = scheduler.alarms.set(2 * S, false);
+        let scheduler = NodeScheduler::realtime(Time::ZERO);
+        let _alarm = scheduler.alarms.set(HOUR, false);
 
         assert!(!scheduler.try_advance());
         // The timestamp is not yet due on the wall clock.
         assert_eq!(scheduler.now(), Time::ZERO);
 
-        scheduler
-            .start_time
-            .set(Instant::now() - Duration::from_secs(2));
+        scheduler.set_physical_now(HOUR);
         assert!(scheduler.try_advance());
-        assert_eq!(scheduler.now(), 2 * S);
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    /// Create a node that waits for the wall clock and has an event at 1h, and a sender of the
+    /// node that has promised nothing and whose connection has this maxwait.
+    fn node_and_sender(maxwait: Option<Time>) -> (Rc<NodeScheduler>, Rc<FixedSource>) {
+        let scheduler = NodeScheduler::realtime(Time::ZERO);
+        scheduler.add_source(FixedSource::new(HOUR, true));
+        let sender = FixedSource::new(Time::ZERO, false);
+        sender.maxwait.set(maxwait);
+        scheduler.add_source(sender.clone());
+        (scheduler, sender)
+    }
+
+    #[test]
+    fn without_a_maxwait_a_node_waits_for_its_sender_without_limit() {
+        let (scheduler, sender) = node_and_sender(None);
+        scheduler.set_physical_now(1000 * HOUR);
+        assert!(!scheduler.try_advance());
+        assert_eq!(scheduler.now(), Time::ZERO);
+
+        sender.ent.set(2 * HOUR);
+        assert!(scheduler.try_advance());
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    #[test]
+    fn a_node_goes_on_without_its_sender_once_its_timestamp_plus_the_maxwait_has_passed() {
+        let (scheduler, _sender) = node_and_sender(Some(2 * HOUR));
+        scheduler.set_physical_now(2 * HOUR); // Half of the maxwait is over.
+        assert!(!scheduler.try_advance());
+        assert_eq!(scheduler.now(), Time::ZERO);
+
+        scheduler.set_physical_now(3 * HOUR);
+        assert!(scheduler.try_advance());
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    #[test]
+    fn a_node_does_not_wait_for_the_maxwait_of_a_sender_that_has_promised_a_later_timestamp() {
+        let (scheduler, sender) = node_and_sender(Some(2 * HOUR));
+        scheduler.set_physical_now(HOUR);
+        sender.ent.set(HOUR); // The sender may still send for 1h.
+        assert!(!scheduler.try_advance());
+
+        sender.ent.set(HOUR.next_microstep());
+        assert!(scheduler.try_advance());
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    #[test]
+    fn with_a_maxwait_of_zero_a_node_does_not_wait_for_its_sender() {
+        let (scheduler, _sender) = node_and_sender(Some(Time::ZERO));
+        scheduler.set_physical_now(HOUR);
+        assert!(scheduler.try_advance());
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    /// Add a second sender that has promised nothing, with a maxwait of 3h.
+    fn add_slower_sender(scheduler: &NodeScheduler) -> Rc<FixedSource> {
+        let slower_sender = FixedSource::new(Time::ZERO, false);
+        slower_sender.maxwait.set(Some(3 * HOUR));
+        scheduler.add_source(slower_sender.clone());
+        slower_sender
+    }
+
+    #[test]
+    fn a_node_goes_on_once_the_maxwait_of_each_of_its_connections_is_over() {
+        let (scheduler, _sender) = node_and_sender(Some(1 * HOUR));
+        let _slower_sender = add_slower_sender(&scheduler);
+        scheduler.set_physical_now(3 * HOUR); // The maxwait of 1h is over; that of 3h is not.
+        assert!(!scheduler.try_advance());
+
+        scheduler.set_physical_now(4 * HOUR);
+        assert!(scheduler.try_advance());
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    #[test]
+    fn a_node_waits_for_each_sender_no_longer_than_the_maxwait_of_its_own_connection() {
+        let (scheduler, _sender) = node_and_sender(Some(1 * HOUR));
+        let slower_sender = add_slower_sender(&scheduler);
+        scheduler.set_physical_now(2 * HOUR); // The maxwait of 1h is over.
+        assert!(!scheduler.try_advance());
+
+        // The sender with the maxwait of 3h has promised a later timestamp.
+        slower_sender.ent.set(2 * HOUR);
+        assert!(scheduler.try_advance());
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    #[test]
+    fn in_fast_forward_mode_a_maxwait_has_no_effect() {
+        let (scheduler, sender) = node_and_sender(Some(Time::ZERO));
+        scheduler.execution_mode.set(ExecutionMode::FastForward);
+        assert!(!scheduler.try_advance()); // The node waits for its sender without limit.
+        assert_eq!(scheduler.now(), Time::ZERO);
+
+        sender.ent.set(2 * HOUR);
+        assert!(scheduler.try_advance());
+        assert_eq!(scheduler.now(), HOUR);
+    }
+
+    /// A node that went on to 5s without the sender of its input `late`, which has a maxwait
+    /// of zero; its other input `on_time` has no maxwait, and a sender that has promised more.
+    struct LateRig {
+        scheduler: Rc<NodeScheduler>,
+        sink: Rc<RecordingSink>,
+        late: Rc<InputPort<i64>>,
+        on_time: InputPort<i64>,
+        /// Each value that the node's task received on `late`, the timestamp that the value was
+        /// sent for, and the timestamp at which the node handled it.
+        received: Rc<RefCell<Vec<(i64, Time, Time)>>>,
+    }
+
+    impl LateRig {
+        /// `on_time_ent` is the promise of the sender of `on_time`.
+        fn new(on_time_ent: Time) -> Self {
+            let scheduler = NodeScheduler::realtime(HOUR);
+            let sink = RecordingSink::new();
+            scheduler.add_sink(sink.clone());
+            let late = Rc::new(InputPort::local(&scheduler).0);
+            late.channel.maxwait.set(Some(Time::ZERO));
+            let on_time = InputPort::local(&scheduler).0;
+            on_time.channel.update_remote_ent(on_time_ent);
+            let received = Rc::new(RefCell::new(Vec::new()));
+
+            let (log, clock, port) = (received.clone(), scheduler.clone(), late.clone());
+            scheduler.spawn(async move {
+                while let Some((value, timestamp)) = port.wait().await {
+                    log.borrow_mut().push((*value, timestamp, clock.now()));
+                }
+            });
+            let node = Node {
+                scheduler: scheduler.clone(),
+            };
+            scheduler.spawn(async move {
+                node.wait(5 * S).await;
+            });
+            scheduler.run_until_idle();
+            assert_eq!(scheduler.now(), 5 * S);
+            Self {
+                scheduler,
+                sink,
+                late,
+                on_time,
+                received,
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_gets_a_late_value_one_microstep_after_the_current_timestamp() {
+        let rig = LateRig::new(6 * S);
+        rig.late.channel.push(3 * S, 30, false);
+        rig.scheduler.run_until_idle();
+        let handled_at = (5 * S).next_microstep();
+        // The value keeps the timestamp that it was sent for.
+        assert_eq!(*rig.received.borrow(), [(30, 3 * S, handled_at)]);
+        assert_eq!(rig.scheduler.now(), handled_at);
+    }
+
+    #[test]
+    fn a_node_handles_a_late_value_at_the_timestamp_that_it_promised() {
+        let rig = LateRig::new(6 * S);
+        // The node went on without its sender, so it promised only the timestamp after 5s.
+        let handled_at = (5 * S).next_microstep();
+        assert_eq!(*rig.sink.sent.borrow(), [(5 * S, handled_at, false)]);
+
+        rig.late.channel.push(3 * S, 30, false);
+        rig.scheduler.run_until_idle();
+        // The timestamp of the late value is not physical, and the next promise is later.
+        assert_eq!(
+            rig.sink.sent.borrow()[1],
+            (handled_at, handled_at.next_microstep(), false)
+        );
+    }
+
+    #[test]
+    fn a_wait_that_starts_at_the_timestamp_of_a_late_value_ends_at_microstep_zero() {
+        let rig = LateRig::new(HOUR);
+        rig.late.channel.push(3 * S, 30, false);
+        rig.scheduler.run_until_idle();
+        assert_eq!(rig.scheduler.now(), (5 * S).next_microstep());
+
+        let node = Node {
+            scheduler: rig.scheduler.clone(),
+        };
+        let woke_at = Rc::new(Cell::new(None));
+        let out = woke_at.clone();
+        rig.scheduler
+            .spawn(async move { out.set(Some(node.wait(1 * S).await)) });
+        rig.scheduler.run_until_idle();
+        assert_eq!(woke_at.get(), Some(6 * S));
+    }
+
+    #[test]
+    fn a_node_waits_for_its_other_senders_before_it_handles_a_late_value() {
+        let handled_at = (5 * S).next_microstep();
+        let rig = LateRig::new(handled_at); // The other sender may still send for (5s, 1).
+        rig.late.channel.push(3 * S, 30, false);
+        rig.scheduler.run_until_idle();
+        assert!(rig.received.borrow().is_empty());
+        assert_eq!(rig.scheduler.now(), 5 * S);
+
+        rig.on_time.channel.update_remote_ent(7 * S);
+        rig.scheduler.run_until_idle();
+        assert_eq!(*rig.received.borrow(), [(30, 3 * S, handled_at)]);
+    }
+
+    #[test]
+    fn a_late_value_that_arrives_after_the_node_has_shut_down_is_not_handled() {
+        let rig = LateRig::new(6 * S);
+        let shutdown = 5 * S + 1 * MS;
+        rig.scheduler.shut_down_at(shutdown);
+        rig.scheduler.run_until_idle();
+        assert_eq!(rig.scheduler.now(), shutdown);
+        assert!(rig.sink.closed.get());
+
+        rig.late.channel.push(3 * S, 30, false);
+        rig.scheduler.run_until_idle();
+        assert!(rig.received.borrow().is_empty());
+        assert_eq!(rig.scheduler.now(), shutdown);
     }
 
     #[test]

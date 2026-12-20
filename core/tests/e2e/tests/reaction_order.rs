@@ -1,10 +1,7 @@
-use raio::app::{
-    Assignment, Builder, InputPort, Node, OutputPort, Ports, create_node, node, run_node_as,
-};
-use raio::coordinator::{Connection, Graph, PortId, spawn};
+use crate::{connection, coordinate};
+use raio::app::{Builder, InputPort, Node, OutputPort, Ports, create_node, node, run_node_as};
 use raio::time::{MS, Time};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Ports)]
@@ -57,27 +54,8 @@ impl Order {
 fn reactions_keep_their_order_when_only_some_ports_have_a_value() {
     // A ticker of 1ms feeds `a` and a ticker of 2ms feeds `b`, so every other timestamp has
     // only `a`.
-    let connect = |ticker, input| Connection {
-        from: PortId {
-            node_id: ticker,
-            port_id: 0,
-        },
-        to: PortId {
-            node_id: 3,
-            port_id: input,
-        },
-        delay: Time::ZERO,
-        physical: false,
-    };
-    let graph = Graph {
-        nodes: 3,
-        connections: vec![connect(1, 0), connect(2, 1)],
-    };
-    let (coordinator_endpoint, coordinator, _) = spawn(graph, HashMap::new());
-    let assign = |node_id| Assignment {
-        node_id,
-        coordinator_endpoint: coordinator_endpoint.clone(),
-    };
+    let connections = vec![connection((1, 0), (3, 0)), connection((2, 0), (3, 1))];
+    let (coordinator, assign) = coordinate(3, connections);
 
     let tickers = (1..).zip([(1 * MS, 4), (2 * MS, 2)]);
     let tickers: Vec<_> = tickers

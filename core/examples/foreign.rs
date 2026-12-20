@@ -18,14 +18,10 @@ impl Worker {
     #[task]
     async fn start(&self) {
         self.node.wait(1 * S).await;
-        println!(
-            "start work at {} (physical: {})",
-            self.node.now(),
-            self.node.is_physical()
-        );
+        println!("start work at {}", self.node.now());
         // Simulate work completed by another runtime.
         async_io::Timer::after(Duration::from_millis(30)).await;
-        println!("got 42 (physical: {})", self.node.is_physical());
+        println!("got 42");
         println!("node time: {}", self.node.now());
     }
 }

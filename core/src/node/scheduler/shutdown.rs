@@ -74,10 +74,10 @@ impl NodeScheduler {
     }
 
     /// Move to the shutdown timestamp and finish there; no task runs at that timestamp or after it.
-    pub(super) fn finish_at(&self, timestamp: Time, physical: bool) {
+    pub(super) fn finish_at(&self, timestamp: Time, is_physical: bool) {
         self.now.set(timestamp);
         self.timestamp_complete.set(false);
-        self.physical.set(physical);
+        self.is_physical.set(is_physical);
         self.finish();
         self.shutdown.set(Stage::Done);
     }
@@ -208,7 +208,7 @@ mod tests {
         let stopped = Rc::new(Cell::new(None));
         let (out, clock) = (stopped.clone(), scheduler.clone());
         *scheduler.shutdown_function.borrow_mut() = Some(Box::new(move || {
-            out.set(Some((clock.now(), clock.is_physical())));
+            out.set(Some((clock.now(), clock.is_physical.get())));
         }));
         let out = woke.clone();
         scheduler.spawn(async move {

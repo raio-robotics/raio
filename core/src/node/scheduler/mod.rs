@@ -1,6 +1,6 @@
-//! The scheduler of one node. It moves the node to the next timestamp that is safe to process
-//! (`timestamps`), runs the tasks that the timestamp's events wake (`run`), and takes part in
-//! the app's shutdown (`shutdown`).
+//! The scheduler of one node. It moves the node to its next timestamp once every sender has
+//! promised a later one or the sender's maxwait is over (`timestamps`), runs the tasks that the
+//! timestamp's events wake (`run`), and takes part in the app's shutdown (`shutdown`).
 
 mod event;
 mod run;
@@ -31,8 +31,9 @@ pub struct NodeScheduler {
     event_sinks: RefCell<Vec<Rc<dyn EventSink>>>,
     /// Prevents further output changes after the current timestamp's frame is sent.
     timestamp_complete: Cell<bool>,
-    /// Records whether this timestamp includes a physical event.
-    physical: Cell<bool>,
+    /// True if the current timestamp follows from a physical event, which no promise of the
+    /// node covered.
+    pub(crate) is_physical: Cell<bool>,
     foreign: Rc<ForeignSource>,
     pub(super) alarms: Rc<Alarms>,
     pub(crate) execution_mode: Cell<ExecutionMode>,
@@ -58,7 +59,7 @@ impl NodeScheduler {
             event_sources: RefCell::new(vec![foreign.clone(), alarms.clone()]),
             event_sinks: RefCell::new(Vec::new()),
             timestamp_complete: Cell::new(true),
-            physical: Cell::new(false),
+            is_physical: Cell::new(false),
             foreign,
             alarms,
             execution_mode: Cell::new(ExecutionMode::default()),
@@ -76,11 +77,6 @@ impl NodeScheduler {
 
     pub fn physical_now(&self) -> Time {
         Time::new(self.start_time.get().elapsed().as_nanos() as i64)
-    }
-
-    /// True if the current timestamp was caused by a physical event.
-    pub fn is_physical(&self) -> bool {
-        self.physical.get()
     }
 
     /// True if the current timestamp's frame has been sent.

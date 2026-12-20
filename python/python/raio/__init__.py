@@ -23,7 +23,6 @@ from ._rs.core import (
     Time,
     __version__,
     gather,
-    is_physical,
     now,
     physical_now,
     request_shutdown,
@@ -37,6 +36,6 @@ __all__ = [
     "Action", "Closed", "InputPort", "MessagePack", "Node", "OutputPort", "RustNode", "Serializer",
     "Task", "Time",
     "NS", "US", "MS", "S", "SECOND", "MINUTE", "HOUR",
-    "connect", "diagram", "gather", "is_physical", "now", "physical_now", "reaction",
-    "request_shutdown", "request_shutdown_after", "run", "select", "spawn", "task", "timeout", "wait",
+    "connect", "diagram", "gather", "now", "physical_now", "reaction", "request_shutdown",
+    "request_shutdown_after", "run", "select", "spawn", "task", "timeout", "wait",
 ]  # fmt: skip

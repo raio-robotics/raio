@@ -29,7 +29,7 @@ impl Ping {
                 return;
             };
             count = *reply;
-            println!("ping got {count} (physical: {})", self.node.is_physical());
+            println!("ping got {count}");
         }
     }
 }

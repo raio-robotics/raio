@@ -1,3 +1,4 @@
 //! End-to-end tests that build their own nodes, where the others run an example program.
 
+mod maxwait;
 mod reaction_order;

@@ -69,10 +69,10 @@ mod tests {
     fn a_reaction_runs_once_per_timestamp_at_which_any_port_has_a_value() {
         let (scheduler, merge, runs) = react();
         let (left, right) = (&merge.left.channel, &merge.right.channel);
-        left.push(1 * MS, 1);
-        left.push(2 * MS, 2);
-        right.push(2 * MS, 20);
-        right.push(3 * MS, 30);
+        left.push(1 * MS, 1, false);
+        left.push(2 * MS, 2, false);
+        right.push(2 * MS, 20, false);
+        right.push(3 * MS, 30, false);
         left.close();
         right.close();
         scheduler.run_until_idle();
@@ -91,7 +91,7 @@ mod tests {
         let (scheduler, merge, runs) = react();
         // The closed port and the value are found by the same poll of the reaction.
         merge.left.channel.close();
-        merge.right.channel.push(NS, 7);
+        merge.right.channel.push(NS, 7, false);
         merge.right.channel.update_remote_ent(1 * MS);
         scheduler.run_until_idle();
         assert_eq!(*runs.borrow(), [(NS, None, Some(7))]);

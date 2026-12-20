@@ -10,6 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
+use std::thread::JoinHandle;
 
 /// The program that cargo built from an example. It is in the `examples` directory of the
 /// profile directory (`target/debug`), which is some levels above this test's own program.
@@ -150,10 +151,10 @@ fn action() {
     let stdout = run_example_with_input("action", "raio");
     assert_eq!(
         stdout,
-        "echo r (physical: true)\n\
-         echo a (physical: true)\n\
-         echo i (physical: true)\n\
-         echo o (physical: true)\n"
+        "echo r\n\
+         echo a\n\
+         echo i\n\
+         echo o\n"
     );
 }
 
@@ -161,11 +162,7 @@ fn action() {
 fn foreign() {
     let stdout = run_example("foreign");
     let (echoed, node_time) = stdout.rsplit_once("node time: ").unwrap();
-    assert_eq!(
-        echoed,
-        "start work at 1s (physical: false)\n\
-         got 42 (physical: true)\n"
-    );
+    assert_eq!(echoed, "start work at 1s\ngot 42\n");
     // The foreign future must resume after the task's previous logical timestamp.
     assert!(nanos(node_time.trim()) > 1_000_000_000, "{node_time}");
 }
@@ -203,12 +200,20 @@ fn ping_pong() {
 #[test]
 fn physical() {
     let stdout = run_example("physical");
-    // The loop has no delay, and every reply has a timestamp from the receiver's clock.
+    // The loop has no delay: Ping's clock gives every reply its timestamp.
+    assert_eq!(stdout, "ping got 1\nping got 2\nping got 3\n");
+}
+
+#[test]
+fn maxwait() {
+    let stdout = run_example("maxwait");
+    // The controller went on without the planner, whose plan for 1ms is late.
     assert_eq!(
         stdout,
-        "ping got 1 (physical: true)\n\
-         ping got 2 (physical: true)\n\
-         ping got 3 (physical: true)\n"
+        "control at 1ms\n\
+         control at 2ms\n\
+         control at 3ms\n\
+         received plan of 1ms at (3ms, 1)\n"
     );
 }
 
@@ -341,32 +346,39 @@ type Launched = (
     std::thread::Result<Vec<String>>,
 );
 
-/// Run the `node` example and an in-process collector, connected at the collector's `input` port.
-fn launch(input: usize) -> Launched {
-    let (from, to) = (
-        PortId {
-            node_id: 1,
-            port_id: 0,
-        },
-        PortId {
-            node_id: 2,
-            port_id: input,
-        },
-    );
-    let graph = Graph {
-        nodes: 2,
-        connections: vec![Connection {
-            from,
-            to,
-            delay: Time::ZERO,
-            physical: false,
-        }],
-    };
+/// A connection without options from an output to an input, each given as (node id, port id).
+fn connection(from: (usize, usize), to: (usize, usize)) -> Connection {
+    let port = |(node_id, port_id)| PortId { node_id, port_id };
+    Connection {
+        from: port(from),
+        to: port(to),
+        delay: Time::ZERO,
+        maxwait: None,
+        physical: false,
+    }
+}
+
+/// Start the coordinator of an app with this many nodes and these connections. Return its
+/// thread, and what gives the node with an id its assignment.
+fn coordinate(
+    nodes: usize,
+    connections: Vec<Connection>,
+) -> (
+    JoinHandle<Result<(), Failure>>,
+    impl Fn(usize) -> Assignment,
+) {
+    let graph = Graph { nodes, connections };
     let (coordinator_endpoint, coordinator, _) = spawn(graph, HashMap::new());
-    let assign = |node_id| Assignment {
+    let assign = move |node_id| Assignment {
         node_id,
         coordinator_endpoint: coordinator_endpoint.clone(),
     };
+    (coordinator, assign)
+}
+
+/// Run the `node` example and an in-process collector, connected at the collector's `input` port.
+fn launch(input: usize) -> Launched {
+    let (coordinator, assign) = coordinate(2, vec![connection((1, 0), (2, input))]);
 
     let example = Command::new(example("node"))
         .arg("hello world")

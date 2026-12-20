@@ -134,7 +134,7 @@ mod tests {
         scheduler.run_user(async move {
             while let Some((value, timestamp)) = task_action.wait().await {
                 out.borrow_mut()
-                    .push((*value, timestamp, task_scheduler.is_physical()));
+                    .push((*value, timestamp, task_scheduler.is_physical.get()));
                 assert_eq!(task_scheduler.ent(), Time::FOREVER);
             }
         });

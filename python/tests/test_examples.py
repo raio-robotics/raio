@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
-NAMES = ["action", "hello", "join", "mixed", "physical", "ping_pong", "reaction"]
+NAMES = ["action", "hello", "join", "maxwait", "mixed", "physical", "ping_pong", "reaction"]
 NAMES += ["same_timestamp", "select_first", "serializer", "shutdown", "sync"]
 
 
@@ -32,7 +32,7 @@ def printed(finished, name):
 
 
 def test_action(finished):
-    assert printed(finished, "action") == [f"echo {key} (physical: True)" for key in "raio"]
+    assert printed(finished, "action") == [f"echo {key}" for key in "raio"]
 
 
 def test_hello(finished):
@@ -46,6 +46,16 @@ def test_join(finished):
     )
 
 
+def test_maxwait(finished):
+    # The controller went on without the planner, whose plan for 1ms is late.
+    assert printed(finished, "maxwait") == [
+        "control at 1ms",
+        "control at 2ms",
+        "control at 3ms",
+        "received plan of 1ms at (3ms, 1)",
+    ]
+
+
 def test_mixed(finished):
     assert printed(finished, "mixed") == [
         "{'name': 'celsius', 'value': 205.0} at 1ms",
@@ -54,8 +64,8 @@ def test_mixed(finished):
 
 
 def test_physical(finished):
-    # The loop has no delay, and every reply has a timestamp from the receiver's clock.
-    assert printed(finished, "physical") == [f"ping got {i} (physical: True)" for i in (1, 2, 3)]
+    # The loop has no delay: Ping's clock gives every reply its timestamp.
+    assert printed(finished, "physical") == [f"ping got {i}" for i in (1, 2, 3)]
 
 
 def test_ping_pong(finished):

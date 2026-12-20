@@ -48,9 +48,23 @@ impl Time {
             microstep: self.microstep + 1,
         }
     }
+
+    /// The timestamp at which a connection with this delay delivers what was sent at `self`.
+    ///
+    /// The delay keeps the microstep, so the timestamps of one nanosecond stay apart at the
+    /// receiver.
+    pub fn delayed_by(self, delay: Time) -> Time {
+        if self == Time::NEVER || self == Time::FOREVER {
+            return self;
+        }
+        Time {
+            nanos: self.nanos + delay.nanos,
+            microstep: self.microstep + delay.microstep,
+        }
+    }
 }
 
-/// Adding a nonzero nanosecond delay resets the microstep.
+/// Adding a nonzero number of nanoseconds resets the microstep.
 impl Add for Time {
     type Output = Time;
     fn add(self, rhs: Time) -> Time {
@@ -171,12 +185,25 @@ mod tests {
     }
 
     #[test]
-    fn a_delay_resets_the_microstep_and_zero_keeps_it() {
+    fn adding_nanoseconds_resets_the_microstep_and_adding_zero_keeps_it() {
         let timestamp = (1 * S).next_microstep();
         assert_eq!(timestamp + Time::ZERO, timestamp);
         assert_eq!(timestamp + NS, 1 * S + NS);
         assert_eq!(timestamp.microstep(), 1);
         assert_eq!((timestamp + NS).microstep(), 0);
+    }
+
+    #[test]
+    fn a_delay_keeps_the_microstep() {
+        let first = (1 * S).next_microstep();
+        let second = first.next_microstep();
+        assert_eq!(first.delayed_by(10 * MS).to_string(), "(1010ms, 1)");
+        // Two timestamps of one nanosecond stay two timestamps.
+        assert!(first.delayed_by(10 * MS) < second.delayed_by(10 * MS));
+        // A delay of microsteps adds them.
+        assert_eq!(first.delayed_by(Time::ZERO.next_microstep()), second);
+        assert_eq!(first.delayed_by(Time::ZERO), first);
+        assert_eq!(Time::FOREVER.delayed_by(10 * MS), Time::FOREVER);
     }
 
     #[test]

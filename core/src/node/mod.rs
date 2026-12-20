@@ -17,6 +17,14 @@ pub use scheduler::{EventSink, EventSource, NodeScheduler};
 pub type NodeId = usize;
 
 /// Provides user tasks with the node's clock and waiting operations.
+///
+/// A task cannot ask whether the current timestamp came from the wall clock:
+///
+/// ```compile_fail
+/// fn is_physical(node: &raio::app::Node) -> bool {
+///     node.is_physical()
+/// }
+/// ```
 pub struct Node {
     pub(crate) scheduler: Rc<NodeScheduler>,
 }
@@ -30,11 +38,6 @@ impl Node {
     /// The wall-clock time since the node started.
     pub fn physical_now(&self) -> Time {
         self.scheduler.physical_now()
-    }
-
-    /// True if the current timestamp was caused by a physical event.
-    pub fn is_physical(&self) -> bool {
-        self.scheduler.is_physical()
     }
 
     /// True if the current timestamp's frame has been sent.
@@ -71,7 +74,7 @@ impl Node {
         let alarm = self
             .scheduler
             .alarms
-            .set(target, self.scheduler.is_physical());
+            .set(target, self.scheduler.is_physical.get());
         std::future::poll_fn(|cx| {
             if self.scheduler.now() >= target {
                 return Poll::Ready(());

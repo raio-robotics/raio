@@ -24,9 +24,13 @@ The **lag** of a node is physical time minus logical time. It is small when the 
 
 In **fast-forward** mode, a node does not wait for the wall clock. The timestamps are the same, and so are the results, but the app runs as fast as it can. This suits tests and replays. In Python it is `raio.run(*nodes, fast_forward=True)`.
 
+The maxwait of a connection is a time on the wall clock, so it has no effect on a Python node in fast-forward mode: the node waits for its sender without limit. A `RustNode` in such an app does not run in fast-forward mode, and keeps its maxwait.
+
 ## Microsteps
 
 A timestamp is a pair of a time in nanoseconds and a **microstep**. The microstep orders events that happen at the same nanosecond. For example, a shutdown is requested at `(3ms, 1)`, one microstep after `3ms`, so that it follows everything else that happens at `3ms`.
+
+The delay of a connection keeps the microstep: a value sent at `(3ms, 1)` over a connection with a delay of `10ms` arrives at `(13ms, 1)`. A wait does not: a wait of `10ms` that begins at `(3ms, 1)` ends at `13ms`.
 
 ## Time Values
 

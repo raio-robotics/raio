@@ -2,8 +2,8 @@ import threading
 
 import pytest
 import raio
-from raio import MS, Action, Node, reaction, task
-from nodes import Ticker
+from raio import MS, Action, InputPort, Node, OutputPort, reaction, task
+from nodes import Ticker, lines
 
 
 class Feeder(Node):
@@ -15,7 +15,7 @@ class Feeder(Node):
         last = raio.now()
         async for number in self.numbers:
             later, last = self.numbers.time > last, self.numbers.time
-            print(number, raio.is_physical(), later)
+            print(number, self.numbers.time == raio.now(), later)
         print("closed", self.numbers.closed)
 
     def feed(self):
@@ -27,7 +27,7 @@ class Feeder(Node):
 def test_values_sent_from_a_thread_arrive_in_order_as_physical_events(capfd):
     raio.run(Feeder())
     assert capfd.readouterr().out.splitlines() == [
-        "0 True True",  # Each value has a physical timestamp after the one before it.
+        "0 True True",  # Each value has the timestamp of its arrival, after the one before it.
         "1 True True",
         "2 True True",
         "closed True",
@@ -42,7 +42,7 @@ class Waker(Node):
         await raio.wait(1 * MS)
         self.wake.send("first")
         self.wake.send("second")
-        print(await self.wake, await self.wake, raio.is_physical(), raio.now() > 1 * MS)
+        print(await self.wake, await self.wake, raio.now() > 1 * MS)
         self.wake.close()
         self.wake.close()  # Closing again changes nothing.
         try:
@@ -57,7 +57,7 @@ class Waker(Node):
 def test_a_task_can_send_to_an_action_of_its_own_node_until_it_closes_it(capfd):
     raio.run(Waker())
     assert capfd.readouterr().out.splitlines() == [
-        "first second True True",
+        "first second True",
         "Waker.wake is closed",
         "closed True",
     ]
@@ -74,12 +74,46 @@ class Reactor(Node):
 
     @reaction(wake)
     def show(self):
-        print(self.wake.value, raio.is_physical())
+        print(self.wake.value, self.wake.time == raio.now())
 
 
 def test_an_action_triggers_a_reaction(capfd):
     raio.run(Reactor())
     assert capfd.readouterr().out.splitlines() == ["1 True", "2 True"]
+
+
+class Forwarder(Node):
+    wake = Action[int]()
+    out = OutputPort[int]()
+
+    @task
+    async def main(self):
+        self.wake.send(7)
+        self.wake.close()
+
+    @reaction(wake)
+    def forward(self):
+        self.out.set(self.wake.value)
+        print(f"sent at {raio.now()}")
+
+
+class Listener(Node):
+    inp = InputPort[int]()
+
+    @reaction(inp)
+    def show(self):
+        # The delay of the connection is 10ms.
+        print(f"sent at {self.inp.time - 10 * MS}")
+        print("received", self.inp.value, self.inp.time == raio.now())
+
+
+def test_a_value_sent_at_the_timestamp_of_an_action_has_that_timestamp_plus_the_delay(capfd):
+    forwarder, listener = Forwarder(), Listener()
+    raio.connect(forwarder.out, listener.inp, delay=10 * MS)
+    raio.run(forwarder, listener)
+    received, sent_by_forwarder, sent_for_listener = lines(capfd)
+    assert sent_by_forwarder == sent_for_listener
+    assert received == "received 7 True"
 
 
 def test_an_action_takes_no_connection():

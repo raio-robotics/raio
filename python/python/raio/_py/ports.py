@@ -45,7 +45,10 @@ class _Input(_Port[T]):
 
     @property
     def time(self) -> Time:
-        """The timestamp of the latest value, or NEVER before the first one."""
+        """The timestamp of the latest value, or NEVER before the first one.
+
+        A late value has a timestamp earlier than the one at which the node handles it.
+        """
         return core.input_time(self._use())
 
     @property

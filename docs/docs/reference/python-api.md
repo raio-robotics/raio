@@ -42,7 +42,7 @@ Input ports and actions are read in the same way:
 | | |
 |---|---|
 | `port.value` | The latest value, or `None` before the first one. |
-| `port.time` | The timestamp of the latest value, or `Time.NEVER` before the first one. |
+| `port.time` | The timestamp of the latest value, or `Time.NEVER` before the first one. A late value has a timestamp earlier than `raio.now()`. |
 | `port.present` | `True` if a value arrived at the current timestamp. |
 | `port.closed` | `True` if no more values will arrive. |
 | `await port` | The next value after the current timestamp. Raises `raio.Closed` if the port closes. |
@@ -56,10 +56,11 @@ An app is built by connecting the ports of node instances and passing the nodes 
 |---|---|
 | `raio.connect(out, inp)` | Sends every value of an output port to an input port. |
 | `raio.connect(out, inp, delay=d)` | The same, with each value `d` later in logical time. |
-| `raio.connect(out, inp, physical=True)` | Each value gets its timestamp from the receiver's clock on arrival. Takes no delay. |
+| `raio.connect(out, inp, maxwait=d)` | The receiver waits for the sender no longer than `d` on the wall clock. A value is late when the receiver is at or past its timestamp: the receiver handles it one microstep after its current timestamp. |
+| `raio.connect(out, inp, physical=True)` | Each value gets its timestamp from the receiver's clock on arrival. Takes no delay and no maxwait. |
 | `raio.connect(out, inp, serializer=s)` | Uses `s` in place of pickle for this connection. |
 | `raio.run(*nodes)` | Runs each node in its own process until all finish. |
-| `raio.run(*nodes, fast_forward=True)` | The same, without waiting for the wall clock. |
+| `raio.run(*nodes, fast_forward=True)` | The same, without waiting for the wall clock. A maxwait has no effect on a Python node. A `RustNode` does not run in fast-forward mode, and keeps its maxwait. |
 | `raio.diagram(path, *nodes)` | Draws the nodes and their connections to an SVG file. |
 
 ## Time and Waiting
@@ -71,7 +72,6 @@ These functions are called from a task or a reaction of a running node.
 | `await raio.wait(duration)` | Waits for a logical duration and returns the new timestamp. |
 | `raio.now()` | The current logical timestamp of the node. |
 | `raio.physical_now()` | The wall-clock time since the node started. |
-| `raio.is_physical()` | `True` if the current timestamp was caused by an event from outside the node. |
 | `await raio.select(a, b)`, `await raio.select(x=a, y=b)` | Waits for the first to finish and drops the others. With names, returns a dict of the one that finished. |
 | `await raio.gather(a, b)` | Awaits everything concurrently and returns the results in order. |
 | `await raio.timeout(duration, awaitable)` | Awaits something, or raises `TimeoutError` once the logical duration has passed. |

@@ -82,6 +82,7 @@ The two APIs have the same concepts under slightly different names:
 | Wait in logical time | `node.wait(10 * MS).await` | `await raio.wait(10 * MS)` |
 | Next value of an input | `input.wait().await` | `await port`, `async for value in port` |
 | Value at the current timestamp | `input.get()` | `port.value` when `port.present` |
+| Latest value and its timestamp | `input.latest()` | `port.value` and `port.time` |
 | Set an output | `out.set(value)` | `out.set(value)` |
 | Declare a task | `#[task]` on an `async` method | `@task` on an `async` method |
 | React to inputs | `#[reaction(a, b)]` on a method | `@reaction(a, b)` on a method |
@@ -90,6 +91,7 @@ The two APIs have the same concepts under slightly different names:
 | Current timestamp | `node.now()` | `raio.now()` |
 | Events from threads | `Action<T>` and its `handle()` | `Action[T]` and its `send` |
 | Connect | `app.connect(&a.out, &b.input).delay(d)` | `raio.connect(a.out, b.inp, delay=d)` |
+| Limit the wait for a sender | `app.connect(&a.out, &b.input).maxwait(d)` | `raio.connect(a.out, b.inp, maxwait=d)` |
 | Connect physically | `app.connect(&a.out, &b.input).physical()` | `raio.connect(a.out, b.inp, physical=True)` |
 | Shut the app down | `node.request_shutdown()` | `raio.request_shutdown()` |
 | Run at shutdown | `#[shutdown]` on a method | `def shutdown(self)` |

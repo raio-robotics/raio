@@ -1,4 +1,4 @@
-use raio::app::{Action, App, Builder, InputPort, Node, OutputPort, Ports, node};
+use raio::app::{Action, App, Builder, InputPort, OutputPort, Ports, node};
 use std::io::{self, IsTerminal, Read};
 use std::process::Command;
 use std::thread;
@@ -54,7 +54,6 @@ impl KeyboardInput {
 
 #[derive(Ports)]
 struct Echo {
-    node: Node,
     input: InputPort<char>,
 }
 
@@ -62,7 +61,6 @@ struct Echo {
 impl Echo {
     fn new(builder: &mut Builder) -> Self {
         Self {
-            node: builder.node(),
             input: builder.input(),
         }
     }
@@ -70,7 +68,7 @@ impl Echo {
     #[task]
     async fn start(&self) {
         while let Some((key, _)) = self.input.wait().await {
-            println!("echo {} (physical: {})", *key, self.node.is_physical());
+            println!("echo {}", *key);
         }
     }
 }
