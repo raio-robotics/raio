@@ -22,6 +22,8 @@ An **output port** holds at most one value per timestamp and sends it when the t
 
 A **task** is an async function that starts with its node. It waits for values and for logical time to pass, and it sets outputs. A **reaction** is a function that runs once at each timestamp at which one of its input ports or actions has a value.
 
+A task may run a computation on a **worker thread**, in parallel with the node's tasks. The result is an event of the node, with a timestamp that the task chose in advance.
+
 ## Actions
 
 An **action** is an input that takes no connection. Threads of the node's own program feed it, for example a sensor driver. Its values are **physical events**: their timestamps come from the wall clock.

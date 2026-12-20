@@ -73,6 +73,12 @@ impl NodeScheduler {
         }
     }
 
+    /// Whether the app was interrupted or the node has shut down. The node handles no result
+    /// that arrives from then on.
+    pub(crate) fn is_interrupted_or_shut_down(&self) -> bool {
+        matches!(self.shutdown.get(), Stage::Now | Stage::Done)
+    }
+
     /// Move to the shutdown timestamp and finish there; no task runs at that timestamp or after it.
     pub(super) fn finish_at(&self, timestamp: Time, is_physical: bool) {
         self.now.set(timestamp);
@@ -211,7 +217,7 @@ mod tests {
             out.set(Some((clock.now(), clock.is_physical.get())));
         }));
         let out = woke.clone();
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             node.wait(1 * S).await;
             out.set(true);
         });
@@ -240,7 +246,7 @@ mod tests {
         let node = Node {
             scheduler: scheduler.clone(),
         };
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             node.wait(1 * MS).await;
             node.request_shutdown();
             node.request_shutdown_after(5 * MS); // One request is enough.

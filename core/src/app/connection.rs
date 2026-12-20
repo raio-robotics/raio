@@ -167,7 +167,7 @@ pub(crate) async fn connect_node(
     // The link stays open while the node runs; the node does not wait for it.
     scheduler
         .runtime
-        .spawn_internal(link.run(scheduler.clone()));
+        .spawn_system_task(link.run(scheduler.clone()));
 
     let mut sends = Vec::new();
     for (id, downstreams) in wiring.outputs {

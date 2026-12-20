@@ -13,9 +13,10 @@ core/src
   transport/     carrying bytes between processes
   runtime/       the single-threaded executor under each node
   driver/        its I/O and timers
+  worker_threads.rs  the threads of a process that run spawned futures
 core/macros     the `Ports` derive macro and the `#[node]` attribute, a separate crate as Rust requires
 python
-  src/           the Rust half of the binding: Python coroutines run as raio tasks
+  src/           the Rust half of the binding: Python coroutines run as raio tasks or on worker threads
   python/raio/   the Python half: Node, ports, connect, run
 docs             the website, built with Docusaurus
 ```

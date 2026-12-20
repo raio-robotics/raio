@@ -8,15 +8,15 @@ pub trait EventSource {
     /// The timestamp of the earliest event that the source holds.
     fn next_event_timestamp(&self) -> Option<Time>;
 
-    /// The promise of the source's sender: the source receives no event that was sent for a
-    /// smaller timestamp. `FOREVER` for a source that has no sender.
-    fn remote_ent(&self) -> Time {
+    /// The earliest timestamp at which the node can handle an event that the source's sender has
+    /// yet to send. `FOREVER` for a source that has no sender.
+    fn earliest_arrival(&self) -> Time {
         Time::FOREVER
     }
 
-    /// How long the node waits on the wall clock for the source's sender before it handles a
-    /// timestamp that the sender may still send for; `None` is without limit.
-    fn maxwait(&self) -> Option<Time> {
+    /// How long the node waits for the source's sender, once the wall clock has reached
+    /// `timestamp`, before it handles `timestamp` without the sender; `None` is without limit.
+    fn maxwait_at(&self, _timestamp: Time) -> Option<Time> {
         None
     }
 

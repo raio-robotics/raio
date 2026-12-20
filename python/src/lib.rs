@@ -1,5 +1,6 @@
 //! The Rust half of raio's Python binding. Python describes a node and its tasks; this crate
-//! runs them on raio-rs: each task's coroutine is driven as a raio task, with no asyncio.
+//! runs them on raio-rs: each task's coroutine runs as a raio task, with no asyncio, and a
+//! spawned coroutine runs on a worker thread, in an asyncio event loop.
 
 mod awaitable;
 mod combine;

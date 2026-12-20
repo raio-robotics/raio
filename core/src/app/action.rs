@@ -114,8 +114,8 @@ mod tests {
     fn values_arrive_physically_in_send_order_until_the_last_handle_drops() {
         let (runtime, scheduler, mut builder) = rig();
         let action = Rc::new(builder.action::<i64>());
-        for task in std::mem::take(&mut builder.internal_tasks) {
-            runtime.spawn_internal(task);
+        for task in std::mem::take(&mut builder.system_tasks) {
+            runtime.spawn_system_task(task);
         }
         // Actions produce no logical events, so they do not limit ENT.
         assert_eq!(scheduler.ent(), Time::FOREVER);

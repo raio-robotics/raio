@@ -82,7 +82,7 @@ fn a_node_forwards_late_values_over_a_connection_with_a_delay() {
             ..connection((1, 2), (3, 0))
         },
     ];
-    let (coordinator, assign) = coordinate(3, connections);
+    let (coordinator, _, assign) = coordinate(3, connections);
 
     let assignment = assign(1);
     let ping = std::thread::spawn(move || {

@@ -12,9 +12,9 @@ impl NodeScheduler {
         frame_transfer: impl Future<Output = ()> + 'static,
         tasks: Vec<BoxFuture<()>>,
     ) {
-        let root = self.runtime.spawn_internal(frame_transfer);
+        let root = self.runtime.spawn_system_task(frame_transfer);
         for task in tasks {
-            self.spawn(task);
+            self.spawn_user_task(task);
         }
         self.run_until(|| {
             // A node in a shutdown runs on until the shutdown timestamp.
@@ -39,8 +39,31 @@ impl NodeScheduler {
                 continue;
             }
 
-            // Every runnable task has run. A node whose tasks have all ended finishes here,
-            // unless its app is shutting down: then it stays open until the shutdown timestamp.
+            // A node that has shut down handles no event.
+            if self.shutdown.get() != Stage::Done {
+                // Every runnable task has run. The node stays at its timestamp until each result
+                // that is for it has arrived or its maxwait is over. An interrupted node does
+                // not wait.
+                let wait_limit = self.wait_limit(self.now());
+                let due = wait_limit.as_ref().and_then(|limit| self.due(limit));
+                let is_waiting_for_result = wait_limit.is_none_or(|limit| limit.maxwait.is_some())
+                    && due.is_none_or(|due| due > Instant::now());
+                if is_waiting_for_result && self.shutdown.get() != Stage::Now {
+                    if let Some((task, kind)) = self.runtime.wait_wake_until(due) {
+                        self.handle_wake(task, kind);
+                    }
+                    continue;
+                }
+                // The tasks that await the results that have arrived continue at this timestamp.
+                self.deliver_events();
+                if let Some((task, kind)) = self.runtime.next_wake() {
+                    self.handle_wake(task, kind);
+                    continue;
+                }
+            }
+
+            // A node whose tasks have all ended finishes here, unless its app is shutting down:
+            // then it stays open until the shutdown timestamp.
             if self.user_tasks_finished() && self.shutdown.get() == Stage::Running {
                 self.finish();
             }
@@ -239,7 +262,7 @@ mod tests {
 
         let seen = Rc::new(Cell::new(None));
         let (out, task_scheduler) = (seen.clone(), scheduler.clone());
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             let value = result.await.unwrap();
             out.set(Some((
                 task_scheduler.now(),
@@ -281,7 +304,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(15));
             after.send(()).unwrap();
         });
-        runtime.spawn_internal(async move {
+        runtime.spawn_system_task(async move {
             then.await.unwrap();
             channel.push(1 * MS, 5, false);
             channel.update_remote_ent(Time::FOREVER);
@@ -332,7 +355,7 @@ mod tests {
         let timestamps = Rc::new(RefCell::new(Vec::new()));
         for _ in 0..2 {
             let (timestamps, scheduler) = (timestamps.clone(), scheduler.clone());
-            runtime.spawn_internal(async move {
+            runtime.spawn_system_task(async move {
                 timestamps.borrow_mut().push(scheduler.now());
                 yield_once().await; // A queued wake keeps the current timestamp open.
                 timestamps.borrow_mut().push(scheduler.now());
@@ -362,12 +385,12 @@ mod tests {
 
         // The node wakes the task of its alarm first, then the tasks of its inputs as created.
         let out = order.clone();
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             second.wait().await;
             out.borrow_mut().push("second input");
         });
         let out = order.clone();
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             first.wait().await;
             out.borrow_mut().push("first input");
         });
@@ -409,7 +432,7 @@ mod tests {
             scheduler: scheduler.clone(),
         };
         let stop = scheduler.clone();
-        runtime.spawn_internal(async move {
+        runtime.spawn_system_task(async move {
             Timer::after(Duration::from_millis(20)).await;
             stop.shut_down_now();
         });
@@ -427,13 +450,13 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_wake_of_an_internal_task_runs_at_once() {
+    fn a_foreign_wake_of_a_system_task_runs_at_once() {
         let (runtime, scheduler, _sink) = node_rig();
         let (result, worker) = send_later(7);
         let seen = Rc::new(Cell::new(None));
         let (out, task_scheduler) = (seen.clone(), scheduler.clone());
         let (done, finished) = oneshot::channel();
-        runtime.spawn_internal(async move {
+        runtime.spawn_system_task(async move {
             let value = result.await.unwrap();
             out.set(Some((
                 value,
@@ -444,7 +467,7 @@ mod tests {
         });
         scheduler.run(async move { finished.await.unwrap() }, Vec::new());
         worker.join().unwrap();
-        // Internal tasks resume without creating a new timestamp.
+        // System tasks resume without creating a new timestamp.
         assert_eq!(seen.get(), Some((7, Time::ZERO, false)));
     }
 
@@ -486,7 +509,7 @@ mod tests {
         let seen = Rc::new(Cell::new(None));
         let out = seen.clone();
         let target = 3600 * S;
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             out.set(Some(node.wait(target).await));
         });
 
@@ -530,7 +553,7 @@ mod tests {
         receiver_socket.set_nonblocking(true).unwrap();
         let receiver_descriptor = receiver_socket.as_raw_fd();
         let mut receiver_socket = AsyncFd::new(receiver_socket).unwrap();
-        scheduler.runtime.spawn_internal(async move {
+        scheduler.runtime.spawn_system_task(async move {
             let mut value = [0u8; 1];
             receiver_socket.read_exact(&mut value).await.unwrap();
             channel.push(1 * MS, value[0] as i64, false);
@@ -538,7 +561,7 @@ mod tests {
 
         let seen = Rc::new(Cell::new(None));
         let out = seen.clone();
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             let woke_at = node.wait(1 * MS).await;
             out.set(Some((woke_at, port.get().map(|value| *value))));
         });
@@ -577,7 +600,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(15));
             after.send(()).unwrap();
         });
-        runtime.spawn_internal(async move {
+        runtime.spawn_system_task(async move {
             then.await.unwrap();
             b_channel.push(3 * MS, 1, false);
             b_channel.update_remote_ent(Time::FOREVER);
@@ -646,7 +669,7 @@ mod tests {
         let (out, parent) = (seen.clone(), node.clone());
         scheduler.run_user(async move {
             let child = parent.clone();
-            parent.spawn(async move { out.set(Some(child.wait(2 * MS).await)) });
+            parent.spawn_internal(async move { out.set(Some(child.wait(2 * MS).await)) });
             parent.wait(1 * MS).await;
         });
         assert_eq!(seen.get(), Some(2 * MS));
@@ -666,7 +689,7 @@ mod tests {
         };
         let late = Rc::new(Cell::new(false));
         let (out, other) = (late.clone(), scheduler.clone());
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             Node { scheduler: other }.wait(5 * MS).await;
             out.set(true);
         });

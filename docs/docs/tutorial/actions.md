@@ -168,4 +168,4 @@ A task that reads an action ends only when the action is closed. A node whose ac
 
 ## Why a Thread
 
-A node runs its tasks and reactions on a single thread, and that thread must not block: a node that is silent for five seconds is treated as failed (see [Shutdown](shutdown.md)). Work that blocks, such as reading from a device, therefore belongs in a thread of its own that reports through an action.
+A node runs its tasks and reactions on a single thread, and that thread must not block: a node that is silent for five seconds is treated as failed (see [Shutdown](shutdown.md)). Work that blocks, such as reading from a device, therefore belongs in a thread of its own that reports through an action. Work whose result a task awaits, such as a request to a server, runs on a [worker thread](worker-threads.md).

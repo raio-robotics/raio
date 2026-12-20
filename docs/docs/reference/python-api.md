@@ -75,13 +75,18 @@ These functions are called from a task or a reaction of a running node.
 | `await raio.select(a, b)`, `await raio.select(x=a, y=b)` | Waits for the first to finish and drops the others. With names, returns a dict of the one that finished. |
 | `await raio.gather(a, b)` | Awaits everything concurrently and returns the results in order. |
 | `await raio.timeout(duration, awaitable)` | Awaits something, or raises `TimeoutError` once the logical duration has passed. |
-| `raio.spawn(coroutine)` | Starts a coroutine as another task of the node. Returns a `Task`; `task.done()` tells whether it has finished. |
+| `raio.spawn_internal(coroutine)` | Starts a coroutine as another task of the node, on the node's thread. Returns a `Task`. |
+| `raio.spawn(coroutine)` | Runs a coroutine on a worker thread, in an asyncio event loop of its own, and starts it at once. Returns a `Task`. The result is for the timestamp of the call, and the node stays at that timestamp until it has the result, also when no task awaits it. |
+| `raio.spawn(coroutine, return_after=d)` | The same, with the result for the timestamp of the call plus `d`. The node handles that timestamp only once it has the result. |
+| `raio.spawn(coroutine, maxwait=w)` | Limits the wait for the result: the node handles the timestamp of the result, or a later one, once the wall clock has reached that timestamp plus `w`. A result that arrives after the node has handled its timestamp is late, and the node handles it one microstep after its current timestamp. |
+| `raio.spawn(coroutine, physical=True)` | The result gets the node's wall clock at its arrival as its timestamp. The node never waits for it. Takes no `return_after` and no `maxwait`. |
+| `await task`, `task.done()` | The result of the coroutine of a `Task`, and whether the coroutine has finished. An error in the coroutine is raised in the tasks that await the `Task` when the error is raised, and fails the node if no task awaits it then. |
 | `raio.request_shutdown()` | Asks every node to shut down a microstep after the latest of their current timestamps. |
 | `raio.request_shutdown_after(delay)` | The same, `delay` later. |
 
 :::note
 
-Tasks do not run on an asyncio event loop. `asyncio.sleep` and libraries built on asyncio do not work inside a task.
+Tasks do not run on an asyncio event loop. `asyncio.sleep` and libraries built on asyncio do not work inside a task. They work in a coroutine that `raio.spawn` runs, which in turn cannot use the ports of the node or the functions of `raio`. Such a coroutine runs in parallel with the node's tasks only while it waits or runs code that releases the interpreter lock; see [Worker Threads](../tutorial/worker-threads.md).
 
 :::
 

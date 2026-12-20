@@ -87,7 +87,9 @@ The two APIs have the same concepts under slightly different names:
 | Declare a task | `#[task]` on an `async` method | `@task` on an `async` method |
 | React to inputs | `#[reaction(a, b)]` on a method | `@reaction(a, b)` on a method |
 | Wait for several things | `select` and `join!` of the `futures` crate | `raio.select`, `raio.gather`, `raio.timeout` |
-| Start another task | `node.spawn(future)` | `raio.spawn(coroutine)` |
+| Start another task on the node's thread | `node.spawn_internal(future)` | `raio.spawn_internal(coroutine)` |
+| Run on a worker thread | `node.spawn(future).return_after(d).maxwait(w).await` | `await raio.spawn(coroutine, return_after=d, maxwait=w)` |
+| Run on a worker thread, with a physical result | `node.spawn(future).physical().await` | `await raio.spawn(coroutine, physical=True)` |
 | Current timestamp | `node.now()` | `raio.now()` |
 | Events from threads | `Action<T>` and its `handle()` | `Action[T]` and its `send` |
 | Connect | `app.connect(&a.out, &b.input).delay(d)` | `raio.connect(a.out, b.inp, delay=d)` |
@@ -102,6 +104,8 @@ The two APIs have the same concepts under slightly different names:
 Port values are serialized with bincode by default, where Python uses pickle. A port that reaches a Python node takes `MessagePackSerializer`; see [Rust and Python in One App](../tutorial/rust-and-python.md).
 
 A Rust task may await a future that Raio does not provide, such as one of another runtime. Its result arrives as a physical event, like a value sent to an action.
+
+`node.spawn` returns an `ExternalTask<T>`, a future of the result, and dropping it ends the node's wait for the result. Its options are given at the call, before the task awaits anything. The spawned future and its result are `Send + 'static`, and the worker thread only polls the future, with no runtime of an async library. A panic of the future fails the node, where Python raises the error of a spawned coroutine in the tasks that await its `Task` at that moment. A future that still runs when the node ends is not cancelled as a coroutine in Python is: it ends with the process. `node.spawn_internal` returns nothing, where Python returns a `Task`. See [Worker Threads](../tutorial/worker-threads.md).
 
 The Rust `App` has no fast-forward mode.
 

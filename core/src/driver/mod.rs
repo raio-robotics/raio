@@ -224,7 +224,7 @@ mod tests {
     fn a_wake_from_another_thread_interrupts_the_wait() {
         let runtime = Runtime::new();
         let (_client, _server) = pair();
-        let task = runtime.spawn(async {});
+        let task = runtime.spawn_user_task(async {});
         runtime.next_wake(); // Discard the wake that schedules the first poll.
         let waker = runtime.waker_for(task, crate::runtime::WakeKind::Physical);
         std::thread::spawn(move || {

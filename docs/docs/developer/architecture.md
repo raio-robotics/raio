@@ -36,10 +36,13 @@ The core is divided into these modules:
 | `messages` | Everything that crosses a process boundary. |
 | `runtime` | The single-threaded executor under each node. |
 | `driver` | The executor's I/O and timers. |
+| `worker_threads` | The threads of a process that run spawned futures. |
 | `diagram` | Draws an app. |
 
 ## One Thread per Node
 
 A node runs all of its tasks on a single-threaded executor of its own, so the tasks of a node never run in parallel and need no locks.
+
+A future that a task hands to `node.spawn` runs on a worker thread of the process instead. A worker thread runs one future from its start to its end, a new one starts only if none is idle, and a process has at most one for each processor. The worker thread only polls the future. The result returns to the node's thread as the one value of an input channel of its own, so the scheduler waits for a result, and handles a late one, by the rules of a connection, with the two differences that [Lifecycle](lifecycle.md#execution) names.
 
 The executor and the scheduler work together. Each waker says whether its task resumes at the node's current timestamp or at a new physical timestamp, and the scheduler applies that when it decides which timestamp the node handles next.

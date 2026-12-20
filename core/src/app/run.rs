@@ -209,8 +209,8 @@ impl<N: 'static> CreatedNode<N> {
         let running = node.clone();
         // Wire the node through the coordinator and run it until it finishes.
         let run = move |link: Link| {
-            for task in builder.internal_tasks {
-                runtime.spawn_internal(task);
+            for task in builder.system_tasks {
+                runtime.spawn_system_task(task);
             }
             let connected = connect_node(scheduler.clone(), link, builder.inputs, builder.outputs);
             // A node of an app that does not start has nothing to run.

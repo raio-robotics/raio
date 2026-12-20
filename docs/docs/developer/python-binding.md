@@ -16,15 +16,27 @@ Two things follow from this. First, a node must be picklable when `run` is calle
 
 Second, a port works only in its own node, while that node runs. Reading `listener.inp.value` from the launcher raises an error.
 
-## No asyncio
+## No asyncio in a Task
 
-A task's coroutine is driven by the core's executor, not by an asyncio event loop. A task awaits Raio's own awaitables: `raio.wait`, ports, `select`, `gather`, and `timeout`.
+The core's executor runs a task's coroutine, not an asyncio event loop. A task awaits Raio's own awaitables: `raio.wait`, ports, `select`, `gather`, `timeout`, and a `Task`.
 
 :::note
 
 `asyncio.sleep` in a task raises `RuntimeError: no running event loop`.
 
 :::
+
+## Spawned Coroutines
+
+`raio.spawn` hands its coroutine to `Node::spawn` of the core, inside a future that calls `asyncio.run` for it. A worker thread of the process runs that future: it takes the interpreter lock, and `asyncio.run` makes an event loop for this one coroutine and closes it when the coroutine ends. The node's thread releases the interpreter lock whenever it waits, and the event loop releases it whenever it waits, so the two threads take turns at Python code. A thread that computes in Python gives the lock up only every `5ms`, and not at all during one call of C code that holds it.
+
+The running node is kept per thread, so a function of `raio` that a spawned coroutine calls finds no node and raises `RuntimeError`.
+
+The result returns to the node as the `ExternalTask` of the core, which a task of the node awaits and whose outcome the `Task` holds. That task also keeps the node running until the coroutine has ended.
+
+A node that shuts down or fails leaves `run_node` while its spawned coroutines may still run. The process then cancels each of them through its event loop, with `call_soon_threadsafe`, and waits up to `CANCELLED_COROUTINE_WAIT_SECONDS`, one second, for the worker threads to finish with them. The launcher waits for the process of an ending node without a time limit, so the one second is below any limit. If all coroutines have ended, the process ends as any Python process does.
+
+Otherwise the process flushes its output and ends with `os._exit`, with the exit status that the interpreter would have given. This skips the shutdown of the interpreter, so exit handlers do not run and files are not flushed. The reason is a crash that was observed on Python 3.12, and not on 3.14: when the interpreter shut down while a worker thread ran a coroutine, the process ended with a segmentation fault in place of its exit status.
 
 ## Building
 

@@ -92,6 +92,7 @@ pub mod runtime;
 pub mod serializer;
 pub mod time;
 pub mod transport;
+mod worker_threads;
 
 /// The version of raio, with the commit hash when built from a git checkout: `0.2.0+abc1234`.
 pub const VERSION: &str = const_format::concatcp!(

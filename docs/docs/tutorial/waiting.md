@@ -301,12 +301,12 @@ The limit is in logical time, so the result does not depend on how fast the proc
 
 <Python>
 
-**`raio.gather`** awaits several things at once and returns their results in order. **`raio.spawn`** starts a coroutine as another task of the node and returns at once, with a `Task` that tells whether it has finished. Below, a worker gathers steps `a` and `b`, then spawns step `c`.
+**`raio.gather`** awaits several things at once and returns their results in order. **`raio.spawn_internal`** starts a coroutine as another task of the node and returns at once, with a `Task` that tells whether it has finished. Below, a worker gathers steps `a` and `b`, then spawns step `c`.
 
 </Python>
 <Rust>
 
-**`join!`** of the `futures` crate awaits several futures at once and returns their results in order. **`node.spawn`** starts a future as another task of the node and returns at once. Below, a worker joins steps `a` and `b`, then spawns step `c`.
+**`join!`** of the `futures` crate awaits several futures at once and returns their results in order. **`node.spawn_internal`** starts a future as another task of the node and returns at once. Below, a worker joins steps `a` and `b`, then spawns step `c`.
 
 </Rust>
 
@@ -326,7 +326,7 @@ class Worker(Node):
     @task
     async def work(self):
         print(await raio.gather(self.step("a", 2 * S), self.step("b", 1 * S)))
-        background = raio.spawn(self.step("c", 1 * S))
+        background = raio.spawn_internal(self.step("c", 1 * S))
         print(f"{raio.now()}: spawned, done: {background.done()}")
         await raio.wait(2 * S)
         print(f"{raio.now()}: done: {background.done()}")
@@ -368,7 +368,7 @@ impl Worker {
             join!(self.clone().step("a", 2 * S), self.clone().step("b", 1 * S))
         );
         let worker = self.clone();
-        self.node.spawn(async move {
+        self.node.spawn_internal(async move {
             println!("{}", worker.step("c", 1 * S).await);
         });
         println!("{}: spawned", self.node.now());
@@ -414,9 +414,15 @@ Steps `a` and `b` run together, so both are done by `2s`, not `3s`. Step `c` run
 
 A spawned task starts when the task that spawned it next waits, at the same timestamp. A node finishes only when its spawned tasks have ended too.
 
+Awaiting the `Task` returns what the coroutine returned. An error in the coroutine is raised in the tasks that await its `Task` when the error is raised, and fails the node if no task awaits it then.
+
+A spawned task runs on the node's thread, like every task. [`raio.spawn`](worker-threads.md) runs a coroutine on a worker thread instead.
+
 </Python>
 <Rust>
 
 A spawned task starts when the task that spawned it next waits, at the same timestamp.
+
+A spawned task runs on the node's thread, like every task. [`node.spawn`](worker-threads.md) runs a future on a worker thread instead.
 
 </Rust>

@@ -7,7 +7,7 @@ import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 NAMES = ["action", "hello", "join", "maxwait", "mixed", "physical", "ping_pong", "reaction"]
-NAMES += ["same_timestamp", "select_first", "serializer", "shutdown", "sync"]
+NAMES += ["same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
 
 
 def run_example(name):
@@ -111,6 +111,18 @@ def test_shutdown(finished):
         "sink got 3 at 4ms",
         "sink shut down at (4ms, 1)",
         "ticker shut down at (4ms, 1)",
+    ]
+
+
+def test_spawn(finished):
+    # Each path is for 50ms after the call, and `control` runs every 30ms meanwhile.
+    assert printed(finished, "spawn") == [
+        "control at 30ms",
+        "path to goal 1 at 50ms",
+        "control at 60ms",
+        "control at 90ms",
+        "path to goal 2 at 100ms",
+        "control at 120ms",
     ]
 
 

@@ -40,14 +40,14 @@ impl EventSource for FixedSource {
     fn next_event_timestamp(&self) -> Option<Time> {
         self.ready.get()
     }
-    fn remote_ent(&self) -> Time {
+    fn earliest_arrival(&self) -> Time {
         // A source that holds its next event has a sender that promised a later timestamp.
         match self.ready.get() {
             Some(_) => Time::FOREVER,
             None => self.ent.get(),
         }
     }
-    fn maxwait(&self) -> Option<Time> {
+    fn maxwait_at(&self, _timestamp: Time) -> Option<Time> {
         self.maxwait.get()
     }
     fn wake_wakers(&self, _time: Time) -> bool {
