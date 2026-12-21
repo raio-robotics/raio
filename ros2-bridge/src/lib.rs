@@ -16,6 +16,7 @@
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Poll, Waker};
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use raio::app::ActionHandle;
 use raio::node::Node;
+use raio::serializer::{Payload, Serializer};
 
 unsafe extern "C" {
     fn raio_ros_open(
@@ -100,6 +102,32 @@ impl RosMessage {
     /// True if the message borrows a ROS buffer, false if it was copied.
     pub fn is_loaned(&self) -> bool {
         matches!(self.message_bytes, MessageBytes::Loaned(_))
+    }
+}
+
+/// A node's plugins, such as a recorder, store a message as its CDR bytes.
+impl Payload for RosMessage {
+    fn default_serializer() -> Rc<dyn Serializer<Self>> {
+        Rc::new(CdrSerializer)
+    }
+}
+
+/// Converts a ROS message to and from its CDR bytes, as on the wire. A message made from bytes
+/// holds a copy of them, and 0 as the times when it was taken and sent, since no subscription
+/// took it.
+pub struct CdrSerializer;
+
+impl Serializer<RosMessage> for CdrSerializer {
+    fn serialize(&self, message: &RosMessage) -> Vec<u8> {
+        message.bytes().to_vec()
+    }
+
+    fn deserialize(&self, cdr: &[u8]) -> RosMessage {
+        RosMessage {
+            message_bytes: MessageBytes::Copied(cdr.to_vec()),
+            taken_ns: 0,
+            sent_ns: 0,
+        }
     }
 }
 
@@ -538,7 +566,7 @@ impl RosInput {
         if options.callback && Self::set_message_callback(&subscription)? {
             let (subscription_handle, arrival_signal) =
                 (subscription.0.clone(), Self::arrival_signal(&subscription));
-            node.spawn(async move {
+            node.spawn_internal(async move {
                 take_on_arrival(&arrival_signal, || {
                     // SAFETY: No other code takes from this subscription.
                     unsafe {
