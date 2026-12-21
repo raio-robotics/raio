@@ -20,8 +20,8 @@ class Ping(Node):
             self.out.set(count)
             self.forwarded.set(count)
             reply = await self.inp
-            late = self.inp.time < raio.now()
-            print(f"ping got {reply} of {self.inp.time} at {raio.now()}, late {late}")
+            late = self.inp.timestamp < raio.now()
+            print(f"ping got {reply} of {self.inp.timestamp} at {raio.now()}, late {late}")
             self.forwarded.set(reply)
 
 
@@ -115,11 +115,11 @@ class Controller(Node):
 
     @reaction(slow)
     def show_slow(self):
-        print(f"slow plan of {self.slow.time}, late {self.slow.time < raio.now()}")
+        print(f"slow plan of {self.slow.timestamp}, late {self.slow.timestamp < raio.now()}")
 
     @reaction(fast)
     def show_fast(self):
-        print(f"fast plan of {self.fast.time}, late {self.fast.time < raio.now()}")
+        print(f"fast plan of {self.fast.timestamp}, late {self.fast.timestamp < raio.now()}")
 
 
 def test_a_node_waits_for_each_sender_no_longer_than_the_maxwait_of_its_connection(capfd):
@@ -148,6 +148,48 @@ def test_in_fast_forward_mode_a_maxwait_has_no_effect_on_a_python_node(capfd):
     ]
 
 
+def test_a_connection_without_a_maxwait_takes_that_of_the_node_it_leads_to(capfd):
+    slow, fast, controller = Planner(0.5), Planner(0), Controller()
+    controller.maxwait(Time.ZERO)
+    raio.connect(slow.out, controller.slow)
+    raio.connect(fast.out, controller.fast, maxwait=HOUR)
+    raio.run(slow, fast, controller)
+    # The controller did not wait for the slow planner, whose connection has no maxwait.
+    assert capfd.readouterr().out.splitlines() == [
+        "control at 1ms",
+        "fast plan of 1ms, late False",
+        "slow plan of 1ms, late True",
+    ]
+
+
+def test_a_connection_with_a_maxwait_keeps_it_when_its_node_has_another(capfd):
+    slow, fast, controller = Planner(0.5), Planner(0), Controller()
+    controller.maxwait(Time.ZERO)
+    raio.connect(slow.out, controller.slow, maxwait=HOUR)
+    raio.connect(fast.out, controller.fast, maxwait=HOUR)
+    raio.run(slow, fast, controller)
+    assert capfd.readouterr().out.splitlines() == [
+        "control at 1ms",
+        "slow plan of 1ms, late False",
+        "fast plan of 1ms, late False",
+    ]
+
+
+def test_a_connection_does_not_take_the_maxwait_of_the_node_it_comes_from(capfd):
+    slow, fast, controller = Planner(0.5), Planner(0), Controller()
+    slow.maxwait(Time.ZERO)
+    fast.maxwait(Time.ZERO)
+    raio.connect(slow.out, controller.slow)
+    raio.connect(fast.out, controller.fast)
+    raio.run(slow, fast, controller)
+    # The controller waited for both planners without limit, so no plan is late.
+    assert capfd.readouterr().out.splitlines() == [
+        "control at 1ms",
+        "slow plan of 1ms, late False",
+        "fast plan of 1ms, late False",
+    ]
+
+
 class Stopper(Node):
     """Asks at 1ms for a shutdown 600ms later, and prints each plan that it handles."""
 
@@ -160,7 +202,7 @@ class Stopper(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"plan of {self.inp.time}")
+        print(f"plan of {self.inp.timestamp}")
 
     def shutdown(self):
         print(f"shut down at {raio.now()}")
@@ -190,6 +232,23 @@ def test_a_physical_connection_takes_no_maxwait(capfd):
     with pytest.raises(ValueError, match=refusal):
         raio.run(ticker, printer)
     capfd.readouterr()
+
+
+def test_a_node_maxwait_is_a_time_of_zero_or_more():
+    printer = Printer()
+    with pytest.raises(ValueError, match="a node maxwait is a Time of zero or more"):
+        printer.maxwait(-1 * MS)
+    with pytest.raises(ValueError, match="a node maxwait is a Time of zero or more"):
+        printer.maxwait(10)
+
+
+def test_a_physical_connection_does_not_take_the_maxwait_of_its_node(capfd):
+    ticker, printer = Ticker(1 * MS, 1), Printer()
+    printer.maxwait(1 * MS)
+    raio.connect(ticker.out, printer.inp, physical=True)
+    # The app starts, which it does not when a physical connection has a maxwait.
+    raio.run(ticker, printer)
+    assert len(lines(capfd)) == 1
 
 
 def test_a_task_cannot_ask_whether_the_current_timestamp_came_from_the_wall_clock():

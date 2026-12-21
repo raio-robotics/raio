@@ -213,7 +213,21 @@ fn maxwait() {
         "control at 1ms\n\
          control at 2ms\n\
          control at 3ms\n\
-         received plan of 1ms at (3ms, 1)\n"
+         received plan of 1ms at (3ms, 1), late\n"
+    );
+}
+
+#[test]
+fn maxwait_node() {
+    let stdout = run_example("maxwait_node");
+    // The controller waited for the fast planner and went on without the slow one.
+    assert_eq!(
+        stdout,
+        "control at 1ms\n\
+         received fast plan of 1ms, on time\n\
+         control at 2ms\n\
+         control at 3ms\n\
+         received slow plan of 1ms, late\n"
     );
 }
 

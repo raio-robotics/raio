@@ -1,6 +1,6 @@
 //! Creating one node, and running it in the process that a launcher assigned to it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::ops::Deref;
 use std::pin::Pin;
@@ -14,6 +14,7 @@ use crate::diagram::{DiagramNode, DiagramTask};
 use crate::node::{NodeId, NodeScheduler};
 use crate::plugin::Plugin;
 use crate::runtime::{BoxFuture, Runtime};
+use crate::time::Time;
 
 type Run = Box<dyn FnOnce(Link)>;
 
@@ -23,6 +24,8 @@ type Run = Box<dyn FnOnce(Link)>;
 pub(super) struct Runner {
     run: Rc<RefCell<Option<Run>>>,
     pub(super) diagram: DiagramNode,
+    /// The maxwait of each connection into the node that has none of its own.
+    pub(super) maxwait: Rc<Cell<Option<Time>>>,
 }
 
 impl Runner {
@@ -149,6 +152,16 @@ impl<N> CreatedNode<N> {
     pub fn plugin(&self, plugin: impl Plugin + 'static) {
         self.scheduler.plugins.borrow_mut().push(Box::new(plugin));
     }
+
+    /// Wait for a sender no longer than this on the wall clock, on every connection into the
+    /// node that is not physical and has no maxwait of its own. A maxwait is zero or more.
+    ///
+    /// The `App` that created the node reads it at launch. It has no effect on a node of the
+    /// function `create_node`, whose connections come from the app that the node joins.
+    pub fn maxwait(self, maxwait: Time) -> Self {
+        self.runner.maxwait.set(Some(maxwait));
+        self
+    }
 }
 
 impl<N> Deref for CreatedNode<N> {
@@ -248,6 +261,7 @@ impl<N: 'static> CreatedNode<N> {
             runner: Runner {
                 run: Rc::new(RefCell::new(Some(Box::new(run)))),
                 diagram,
+                maxwait: Rc::default(),
             },
         }
     }

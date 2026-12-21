@@ -51,9 +51,14 @@ impl Controller {
 
     #[reaction(input)]
     fn show(&self) {
-        let (plan, time) = self.input.latest().unwrap();
-        // The plan is late: its timestamp is earlier than the current one.
-        println!("received {} of {time} at {}", *plan, self.node.now());
+        let (plan, timestamp) = self.input.latest().unwrap();
+        // A value is late when its timestamp is earlier than the current one.
+        let lateness = match timestamp < self.node.now() {
+            true => "late",
+            false => "on time",
+        };
+        let now = self.node.now();
+        println!("received {} of {timestamp} at {now}, {lateness}", *plan);
     }
 }
 

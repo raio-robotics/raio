@@ -103,10 +103,22 @@ impl App {
                 let link = Link::open(assignment.node_id, &assignment.coordinator_endpoint);
                 self.nodes[assignment.node_id - 1].run(link)
             }
-            None => launch::launch(Graph {
-                nodes: self.nodes.len(),
-                connections: self.connections,
-            }),
+            None => launch::launch(self.graph()),
+        }
+    }
+
+    /// The app's graph. A connection without a maxwait of its own has the maxwait of the node
+    /// that it leads to; a physical connection takes none.
+    fn graph(self) -> Graph {
+        let mut connections = self.connections;
+        for connection in &mut connections {
+            if connection.maxwait.is_none() && !connection.physical {
+                connection.maxwait = self.nodes[connection.to.node_id - 1].maxwait.get();
+            }
+        }
+        Graph {
+            nodes: self.nodes.len(),
+            connections,
         }
     }
 }
@@ -279,6 +291,38 @@ mod tests {
         app.connect(&out, &input).maxwait(5 * MS).delay(10 * MS);
         assert_eq!(app.connections[0].maxwait, Some(5 * MS));
         assert_eq!(app.connections[0].delay, 10 * MS);
+    }
+
+    #[test]
+    fn a_connection_without_a_maxwait_takes_that_of_the_node_it_leads_to() {
+        let (mut app, out, input) = pair();
+        let input = input.maxwait(5 * MS);
+        app.connect(&out, &input);
+        assert_eq!(app.graph().connections[0].maxwait, Some(5 * MS));
+    }
+
+    #[test]
+    fn a_connection_with_a_maxwait_keeps_it_when_its_node_has_another() {
+        let (mut app, out, input) = pair();
+        let input = input.maxwait(5 * MS);
+        app.connect(&out, &input).maxwait(Time::ZERO);
+        assert_eq!(app.graph().connections[0].maxwait, Some(Time::ZERO));
+    }
+
+    #[test]
+    fn a_connection_does_not_take_the_maxwait_of_the_node_it_comes_from() {
+        let (mut app, out, input) = pair();
+        let out = out.maxwait(5 * MS);
+        app.connect(&out, &input);
+        assert_eq!(app.graph().connections[0].maxwait, None);
+    }
+
+    #[test]
+    fn a_physical_connection_does_not_take_the_maxwait_of_its_node() {
+        let (mut app, out, input) = pair();
+        let input = input.maxwait(5 * MS);
+        app.connect(&out, &input).physical();
+        assert_eq!(app.graph().connections[0].maxwait, None);
     }
 
     #[test]

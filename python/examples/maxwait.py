@@ -25,8 +25,9 @@ class Controller(Node):
 
     @reaction(inp)
     def show(self):
-        # The plan is late: its timestamp is earlier than the current one.
-        print(f"received {self.inp.value} of {self.inp.time} at {raio.now()}")
+        # A value is late when its timestamp is earlier than the current one.
+        lateness = "late" if self.inp.timestamp < raio.now() else "on time"
+        print(f"received {self.inp.value} of {self.inp.timestamp} at {raio.now()}, {lateness}")
 
 
 planner, controller = Planner(), Controller()

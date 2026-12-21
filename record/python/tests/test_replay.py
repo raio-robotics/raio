@@ -59,7 +59,7 @@ class Subject(Node):
             await raio.wait(1 * MS)
             self.counts.set(count)
             reply = await self.replies
-            self.log(f"reply {reply} sent for {self.replies.time} at {raio.now()}")
+            self.log(f"reply {reply} sent for {self.replies.timestamp} at {raio.now()}")
 
     @task
     async def limit(self):

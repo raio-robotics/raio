@@ -320,12 +320,12 @@ A connection may have a **maxwait**: the longest that the receiver waits for the
 
 <Python>
 
-Below is the app of `Planner` and `Controller` again, with the connection made with **`maxwait=10 * MS`**. `Controller` also prints **`inp.time`**, the timestamp of the plan.
+Below is the app of `Planner` and `Controller` again, with the connection made with **`maxwait=10 * MS`**. `Controller` also compares **`inp.timestamp`**, the timestamp of the plan, with `raio.now()`.
 
 </Python>
 <Rust>
 
-Below is the app of `Planner` and `Controller` again, with the connection made with **`.maxwait(10 * MS)`**. `Controller` also prints the timestamp of the plan, which **`inp.latest()`** returns with the value.
+Below is the app of `Planner` and `Controller` again, with the connection made with **`.maxwait(10 * MS)`**. `Controller` also compares the timestamp of the plan, which **`inp.latest()`** returns with the value, with `node.now()`.
 
 </Rust>
 
@@ -333,7 +333,7 @@ Below is the app of `Planner` and `Controller` again, with the connection made w
 
 <Python>
 
-```python title="maxwait.py" {25,28}
+```python title="maxwait.py" {25-26,29}
 import time
 import raio
 from raio import MS, InputPort, Node, OutputPort, reaction, task
@@ -358,7 +358,8 @@ class Controller(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"received {self.inp.value} of {self.inp.time} at {raio.now()}")
+        lateness = "late" if self.inp.timestamp < raio.now() else "on time"
+        print(f"received {self.inp.value} of {self.inp.timestamp} at {raio.now()}, {lateness}")
 
 planner, controller = Planner(), Controller()
 raio.connect(planner.out, controller.inp, maxwait=10 * MS)
@@ -368,7 +369,7 @@ raio.run(planner, controller)
 </Python>
 <Rust>
 
-```rust title="src/main.rs" {54-55,63}
+```rust title="src/main.rs" {54-60,68}
 use raio::app::{App, Builder, InputPort, Node, OutputPort, Ports, node};
 use raio::time::MS;
 use std::thread;
@@ -422,8 +423,13 @@ impl Controller {
 
     #[reaction(inp)]
     fn show(&self) {
-        let (plan, time) = self.inp.latest().unwrap();
-        println!("received {} of {time} at {}", *plan, self.node.now());
+        let (plan, timestamp) = self.inp.latest().unwrap();
+        let lateness = match timestamp < self.node.now() {
+            true => "late",
+            false => "on time",
+        };
+        let now = self.node.now();
+        println!("received {} of {timestamp} at {now}, {lateness}", *plan);
     }
 }
 
@@ -445,7 +451,7 @@ $ python maxwait.py
 control at 1ms, lag 10061264ns
 control at 2ms, lag 10033691ns
 control at 3ms, lag 10022998ns
-received plan of 1ms at (3ms, 1)
+received plan of 1ms at (3ms, 1), late
 ```
 
 </Python>
@@ -456,7 +462,7 @@ $ cargo run
 control at 1ms, lag 10024514ns
 control at 2ms, lag 10015811ns
 control at 3ms, lag 10013730ns
-received plan of 1ms at (3ms, 1)
+received plan of 1ms at (3ms, 1), late
 ```
 
 </Rust>
@@ -469,18 +475,29 @@ A node handles the timestamp of a late value as it handles any other, so it wait
 
 Each connection has its own maxwait, and a node with several inputs handles a timestamp once the rule above holds for every one of its connections. It waits without limit for the sender of a connection that has no maxwait.
 
+<Python>
+
+A node may have a maxwait too, set with **`controller.maxwait(10 * MS)`** before `raio.run`. Every connection into the node that has no maxwait of its own takes the maxwait of the node. A connection with `maxwait=Time.ZERO` therefore does not wait, whatever the maxwait of its node. A physical connection takes no maxwait from its node, and a node's maxwait has no effect on the connections out of the node. The example [`maxwait_node.py`](../reference/examples.md) has a controller with a maxwait and two planners.
+
+</Python>
+<Rust>
+
+A node may have a maxwait too, set with **`app.create_node(Controller::new).maxwait(10 * MS)`**. Every connection into the node that has no maxwait of its own takes the maxwait of the node. A connection with `.maxwait(Time::ZERO)` therefore does not wait, whatever the maxwait of its node. A physical connection takes no maxwait from its node, and a node's maxwait has no effect on the connections out of the node. The example [`maxwait_node.rs`](../reference/examples.md) has a controller with a maxwait and two planners.
+
+</Rust>
+
 The receivers of a node that went on without a sender do not get a late value because of it. They wait for that node as for any sender, also while it handles a late value. A maxwait on their own connection limits that wait, and it has to be longer than the first maxwait to keep the node's values on time.
 
 <Python>
 
-A connection may have both a maxwait and a delay, as in `raio.connect(planner.out, controller.inp, maxwait=10 * MS, delay=50 * MS)`. A maxwait below zero raises `ValueError`.
+A connection may have both a maxwait and a delay, as in `raio.connect(planner.out, controller.inp, maxwait=10 * MS, delay=50 * MS)`. A maxwait below zero raises `ValueError`, for a connection and for a node.
 
 In [fast-forward mode](../concepts/time.md#fast-forward), a maxwait has no effect on a Python node: the node waits for its sender without limit. A [`RustNode`](rust-and-python.md) in such an app does not run in fast-forward mode, and keeps its maxwait.
 
 </Python>
 <Rust>
 
-A connection may have both a maxwait and a delay, as in `app.connect(&planner.out, &controller.inp).maxwait(10 * MS).delay(50 * MS)`. An app that gives a connection a maxwait below zero does not start.
+A connection may have both a maxwait and a delay, as in `app.connect(&planner.out, &controller.inp).maxwait(10 * MS).delay(50 * MS)`. An app that gives a connection or a node a maxwait below zero does not start.
 
 </Rust>
 

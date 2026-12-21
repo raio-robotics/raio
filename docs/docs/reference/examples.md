@@ -23,6 +23,7 @@ Run one with `python python/examples/<name>.py` from the repository.
 | [`action.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/action.py) | Keyboard input from a thread, through an action. |
 | [`ping_pong.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/ping_pong.py) | A loop of connections with a delay. |
 | [`maxwait.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/maxwait.py) | A receiver that goes on without a slow sender, and the late value that follows. |
+| [`maxwait_node.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/maxwait_node.py) | A node whose maxwait limits the wait for each of its senders. |
 | [`spawn.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/spawn.py) | A coroutine on a worker thread, whose result has a set timestamp. |
 | [`physical.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/physical.py) | A loop closed by a physical connection. |
 | [`serializer.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/serializer.py) | A connection with its own serializer. |
@@ -63,6 +64,7 @@ Run one with `cargo run --example <name>`.
 | [`foreign.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/foreign.rs) | Awaiting a future of another runtime. |
 | [`ping_pong.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/ping_pong.rs) | A loop of connections with a delay. |
 | [`maxwait.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/maxwait.rs) | A receiver that goes on without a slow sender, and the late value that follows. |
+| [`maxwait_node.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/maxwait_node.rs) | A node whose maxwait limits the wait for each of its senders. |
 | [`spawn.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/spawn.rs) | A computation on a worker thread, whose result has a set timestamp. |
 | [`physical.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/physical.rs) | A loop closed by a physical connection. |
 | [`serializer.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/serializer.rs) | A connection with its own serializer. |
