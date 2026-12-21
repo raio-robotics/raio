@@ -94,6 +94,7 @@ The two APIs have the same concepts under slightly different names:
 | Events from threads | `Action<T>` and its `handle()` | `Action[T]` and its `send` |
 | Connect | `app.connect(&a.out, &b.input).delay(d)` | `raio.connect(a.out, b.inp, delay=d)` |
 | Limit the wait for a sender | `app.connect(&a.out, &b.input).maxwait(d)` | `raio.connect(a.out, b.inp, maxwait=d)` |
+| Limit the wait for every sender of a node | `app.create_node(B::new).maxwait(d)` | `b.maxwait(d)` |
 | Connect physically | `app.connect(&a.out, &b.input).physical()` | `raio.connect(a.out, b.inp, physical=True)` |
 | Shut the app down | `node.request_shutdown()` | `raio.request_shutdown()` |
 | Run at shutdown | `#[shutdown]` on a method | `def shutdown(self)` |

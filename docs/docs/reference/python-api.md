@@ -22,6 +22,7 @@ A node is a class that inherits from `Node`. Its ports are class attributes, its
 | `@reaction(*triggers)` | Runs a method once per timestamp at which a trigger has a value. A trigger is an input port or an action of the node. |
 | `def shutdown(self)` | Runs once when the node shuts down. |
 | `RustNode` | The base class of a node written in Rust. The subclass declares the ports and a `start(node_id, coordinator_endpoint)` method that returns the program's `subprocess.Popen`. |
+| `node.maxwait(d)` | Sets the maxwait of a node instance, before `raio.run`: every connection into the node that is not physical and has no maxwait of its own takes `d`. |
 | `node.plugin(plugin)` | Adds a [plugin](#plugins) to a node instance, before `raio.run`. The node calls its plugins in the order in which they were added. A `RustNode` raises `TypeError`: it takes its plugins in its own program. |
 
 ## Ports
@@ -57,7 +58,7 @@ An app is built by connecting the ports of node instances and passing the nodes 
 |---|---|
 | `raio.connect(out, inp)` | Sends every value of an output port to an input port. |
 | `raio.connect(out, inp, delay=d)` | The same, with each value `d` later in logical time. |
-| `raio.connect(out, inp, maxwait=d)` | The receiver waits for the sender no longer than `d` on the wall clock. A value is late when the receiver is at or past its timestamp: the receiver handles it one microstep after its current timestamp. |
+| `raio.connect(out, inp, maxwait=d)` | The receiver waits for the sender no longer than `d` on the wall clock. A value is late when the receiver is at or past its timestamp: the receiver handles it one microstep after its current timestamp. Takes precedence over the maxwait of the receiver's node. |
 | `raio.connect(out, inp, physical=True)` | Each value gets its timestamp from the receiver's clock on arrival. Takes no delay and no maxwait. |
 | `raio.connect(out, inp, serializer=s)` | Uses `s` in place of pickle for this connection. |
 | `raio.run(*nodes)` | Runs each node in its own process until all finish. |

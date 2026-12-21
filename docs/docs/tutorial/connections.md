@@ -469,18 +469,29 @@ A node handles the timestamp of a late value as it handles any other, so it wait
 
 Each connection has its own maxwait, and a node with several inputs handles a timestamp once the rule above holds for every one of its connections. It waits without limit for the sender of a connection that has no maxwait.
 
+<Python>
+
+A node may have a maxwait too, set with **`controller.maxwait(10 * MS)`** before `raio.run`. Every connection into the node that has no maxwait of its own takes the maxwait of the node. A connection with `maxwait=Time.ZERO` therefore does not wait, whatever the maxwait of its node. A physical connection takes no maxwait from its node, and a node's maxwait has no effect on the connections out of the node.
+
+</Python>
+<Rust>
+
+A node may have a maxwait too, set with **`app.create_node(Controller::new).maxwait(10 * MS)`**. Every connection into the node that has no maxwait of its own takes the maxwait of the node. A connection with `.maxwait(Time::ZERO)` therefore does not wait, whatever the maxwait of its node. A physical connection takes no maxwait from its node, and a node's maxwait has no effect on the connections out of the node.
+
+</Rust>
+
 The receivers of a node that went on without a sender do not get a late value because of it. They wait for that node as for any sender, also while it handles a late value. A maxwait on their own connection limits that wait, and it has to be longer than the first maxwait to keep the node's values on time.
 
 <Python>
 
-A connection may have both a maxwait and a delay, as in `raio.connect(planner.out, controller.inp, maxwait=10 * MS, delay=50 * MS)`. A maxwait below zero raises `ValueError`.
+A connection may have both a maxwait and a delay, as in `raio.connect(planner.out, controller.inp, maxwait=10 * MS, delay=50 * MS)`. A maxwait below zero raises `ValueError`, for a connection and for a node.
 
 In [fast-forward mode](../concepts/time.md#fast-forward), a maxwait has no effect on a Python node: the node waits for its sender without limit. A [`RustNode`](rust-and-python.md) in such an app does not run in fast-forward mode, and keeps its maxwait.
 
 </Python>
 <Rust>
 
-A connection may have both a maxwait and a delay, as in `app.connect(&planner.out, &controller.inp).maxwait(10 * MS).delay(50 * MS)`. An app that gives a connection a maxwait below zero does not start.
+A connection may have both a maxwait and a delay, as in `app.connect(&planner.out, &controller.inp).maxwait(10 * MS).delay(50 * MS)`. An app that gives a connection or a node a maxwait below zero does not start.
 
 </Rust>
 

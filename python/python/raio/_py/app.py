@@ -40,6 +40,7 @@ def connect(
     before it, or once the wall clock has reached the timestamp plus the maxwait. A value is
     late when the receiver is at or past the timestamp that the value was sent for: the receiver
     handles it one microstep after its current timestamp, and the value keeps its own timestamp.
+    Without a maxwait, the connection takes the maxwait of the receiver's node, if it has one.
 
     A physical connection gives each value a timestamp from the receiver's clock when it
     arrives, and the receiver never waits for the sender. It takes no delay and no maxwait.
@@ -119,6 +120,8 @@ def _wire(node_ids):
         if ends != (True, True):
             raise ValueError(f"{source!r} feeds {target!r}, but only one of their nodes is run")
         source_node, target_node = node_ids[id(source._node)], node_ids[id(target._node)]
+        if maxwait is None and not physical:
+            maxwait = target._node._maxwait
         connections.append(
             (source_node, source._index, target_node, target._index, delay, maxwait, physical)
         )
