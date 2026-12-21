@@ -31,7 +31,11 @@ A value is late if the node is at or past the timestamp that the value was sent 
 
 Every shutdown of an app comes from its coordinator. There are three triggers.
 
-When a node calls `request_shutdown`, the coordinator picks a timestamp after the latest of the nodes' current timestamps, and every node shuts down at that timestamp.
+When a node calls `request_shutdown` or `request_shutdown_after`, it sends the coordinator the timestamp that it asks for: one microstep after its current timestamp, or its current timestamp plus the delay. From the call on it stays before that timestamp. The coordinator sends the timestamp of the first request that reaches it to every node, and ignores the requests that follow. Each node answers with an offer: the timestamp itself if the node is before it, and one microstep after its current timestamp otherwise. The node then stays before its offer. Once every node has answered, the coordinator names the latest offer, and every node shuts down at that timestamp. Every node is before the timestamp when it is named.
+
+The app therefore shuts down at the requested timestamp unless a node is at or past it when the coordinator's message reaches the node. A node that the wall clock paces is not, if the delay is longer than the time by which the node that asks is behind its wall clock plus the time that the two messages take. If the shutdown is later than the timestamp of a `request_shutdown_after`, the coordinator prints a warning to the standard error, which names the node with the latest offer.
+
+A node that stays before a timestamp still promises its receivers its next event, which can be later than that timestamp. A receiver with events of its own can therefore pass the requested timestamp before the coordinator's message reaches it. Outside fast-forward mode its wall clock keeps it back, as it does every other node. In fast-forward mode nothing does.
 
 When the user presses Ctrl-C in the launcher, the coordinator tells every node to shut down at once.
 

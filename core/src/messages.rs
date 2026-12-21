@@ -84,9 +84,14 @@ pub enum Reply {
 /// A message from a node to its coordinator, once the node has registered.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum NodeMessage {
-    /// Ask the coordinator to shut down every node at one timestamp, this long after their
-    /// current timestamps.
-    RequestShutdown(Time),
+    /// Ask the coordinator to shut down every node at one timestamp.
+    RequestShutdown {
+        /// The timestamp that the node asks for. The nodes shut down later if one of them is
+        /// at or past it when the coordinator asks.
+        timestamp: Time,
+        /// Whether the coordinator warns when the nodes shut down later.
+        warns_if_later: bool,
+    },
     /// The timestamp at which the node offers to shut down, in reply to `RequestNodeShutdown`.
     ShutdownTime(Time),
     /// The node still runs; a running node sends this every `HEARTBEAT_PERIOD`.
@@ -96,7 +101,8 @@ pub enum NodeMessage {
 /// A message from the coordinator to a node, once the node is wired.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum CoordinatorMessage {
-    /// Ask the node to offer its current timestamp plus this delay as its shutdown timestamp.
+    /// Ask the node to offer its shutdown timestamp: this timestamp, which a node asked for, if
+    /// the node is before it, and one microstep after its current timestamp otherwise.
     RequestNodeShutdown(Time),
     /// Shut down at this timestamp, the latest that any node offered.
     Shutdown(Time),

@@ -428,6 +428,54 @@ def test_an_app_with_a_replayed_node_shuts_down_at_the_timestamp_of_the_recorded
     assert split_lines(capfd.readouterr().out) == recorded
 
 
+class NamedTicker(Node):
+    """Prints a tick each 10ms without end, and asks the app to shut down at a tick, if any."""
+
+    def __init__(self, name: str, shutdown_tick: int | None = None):
+        self.name, self.shutdown_tick = name, shutdown_tick
+
+    @task
+    async def tick(self):
+        tick = 0
+        while True:
+            tick += 1
+            print(f"{self.name} tick {tick} at {await raio.wait(10 * MS)}")
+            if tick == self.shutdown_tick:
+                raio.request_shutdown()
+
+    def shutdown(self):
+        print(f"{self.name} shut down at {raio.now()}")
+
+
+def test_two_replayed_nodes_shut_down_each_at_its_recorded_timestamp_and_the_others_at_the_later(
+    capfd, tmp_path
+):
+    tickers = {"early": NamedTicker("early", 3), "late": NamedTicker("late", 6)}
+    recorded = {}
+    for name, ticker in tickers.items():
+        ticker.plugin(Recorder(tmp_path / f"{name}.recording"))
+        raio.run(ticker)
+        recorded[name] = capfd.readouterr().out.splitlines()
+    assert recorded["early"][-1] == "early shut down at (30ms, 1)"
+    assert recorded["late"][-1] == "late shut down at (60ms, 1)"
+
+    # The request of either replayed ticker can reach the coordinator first, so the app runs
+    # several times. Each replayed ticker offers its recorded timestamp and takes no other.
+    for _ in range(5):
+        replayed = [NamedTicker("early", 3), NamedTicker("late", 6)]
+        for ticker in replayed:
+            ticker.plugin(Replayer(tmp_path / f"{ticker.name}.recording"))
+        raio.run(*replayed, NamedTicker("live"))
+        captured = capfd.readouterr()
+        lines = captured.out.splitlines()
+        for name in recorded:
+            assert [line for line in lines if line.startswith(name)] == recorded[name]
+        # The ticker that is not replayed runs on until the later of the two timestamps.
+        live_lines = [line.replace("late", "live") for line in recorded["late"]]
+        assert [line for line in lines if line.startswith("live")] == live_lines
+        assert captured.err == ""
+
+
 INTERRUPTED = """
 import sys
 

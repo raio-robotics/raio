@@ -357,7 +357,7 @@ The sink gets the value of the plugin and not the `hello world` of the producer.
 
 The events are `on_input`, `on_action`, `on_close`, `on_result` and `on_shutdown`, in the order in which the node gets them. The node handles each at its timestamp, which never comes from the wall clock. A value of an input is deserialized with the serializer of the input, and a value of an action or a result as the hook above describes it. A supplied result goes to the spawn of its number, and a spawn without one never gets a result.
 
-A node with a supplied shutdown asks its app to shut down when it starts, and offers the supplied timestamp. The app is therefore in a shutdown from its start: a request of another node changes nothing, and a node whose tasks end keeps its outputs open until the shutdown. The node shuts down at the supplied timestamp, whatever the coordinator names. The other nodes shut down at the latest timestamp that any node offers, which is the supplied one unless a node is already past it when it is asked. An interrupt still stops the node at once.
+A node with a supplied shutdown asks its app when it starts to shut down at the supplied timestamp, and offers that timestamp whatever the coordinator asks. The app is therefore in a shutdown from its start: a request of another node changes nothing, and a node whose tasks end keeps its outputs open until the shutdown. The node shuts down at the supplied timestamp, whatever the coordinator names. The other nodes shut down at the latest timestamp that any node offers, which is the supplied one unless a node is already at or past it when it is asked. An interrupt still stops the node at once.
 
 Every supplied event arrives when the node starts: every plugin of the node then gets each event through its hooks, in the order of the events, each with the timestamp at which the node handles it later. A recorder beside a replayer therefore writes the replayed events again. All supplied events are in memory from the start of the node to its end.
 
@@ -393,7 +393,7 @@ Each hook is called at one place in the core:
 
 `NodeScheduler::call_plugins` in `core/src/node/scheduler/mod.rs` calls a hook on every plugin, and calls none once the node has finished or shut down.
 
-`start_plugins` in `core/src/app/supply.rs` calls `on_start`, and puts each supplied event where the node finds it at its timestamp: a value on the queue of its port, a closing on the channel of its port, a result with the scheduler until its spawn is called, and a shutdown as the shutdown timestamp of the node. `Link::run` in `core/src/coordinator/link.rs` asks the coordinator for the shutdown of the app when a node with a supplied shutdown starts.
+`start_plugins` in `core/src/app/supply.rs` calls `on_start`, and puts each supplied event where the node finds it at its timestamp: a value on the queue of its port, a closing on the channel of its port, a result with the scheduler until its spawn is called, and a shutdown as the shutdown timestamp of the node. `Link::run` in `core/src/coordinator/link.rs` asks the coordinator for the shutdown of the app at the supplied timestamp when a node with a supplied shutdown starts.
 
 Every timestamp that comes from the wall clock is made by `NodeScheduler::mint_physical_timestamp`, and each of its callers is one of the places above. A node whose events a plugin supplies calls it only for an interrupt and for a future of another runtime, at which a `Replayer` stops the node.
 

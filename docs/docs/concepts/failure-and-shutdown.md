@@ -11,11 +11,13 @@ The [Shutdown](../tutorial/shutdown.md) tutorial shows what follows from the sid
 An app ends in one of these ways:
 
 - **Completion**: every node has finished its tasks.
-- **Shutdown request**: a node calls `request_shutdown`, and every node shuts down at one timestamp.
+- **Shutdown request**: a node calls `request_shutdown` or `request_shutdown_after`, and every node shuts down at one timestamp.
 - **Interrupt**: the user presses Ctrl-C, and every node shuts down at once.
 - **Failure**: a node fails, and the coordinator shuts down the others.
 
 In each case, every node that has a shutdown method runs it once.
+
+A shutdown request names its timestamp: one microstep after the timestamp of the call, or that timestamp plus a delay. Every node that is before the requested timestamp runs on until it. A node that has already reached it cannot shut down there, so the app then shuts down later, one microstep after the latest timestamp of such a node. Outside [fast-forward mode](time.md#fast-forward) a node never runs ahead of its wall clock. A delay that is longer than the time the request takes to reach every node therefore gives the same shutdown timestamp in every run, as long as the node that asks keeps up with its wall clock. See [Shutdown After a Delay](../tutorial/shutdown.md#shutdown-after-a-delay).
 
 A node that shuts down at once, on an interrupt or on the failure of another node, shuts down at the time of its wall clock, or at the timestamp of its next event if that is earlier. The next event is the earliest of what the node has still to handle: a value, a result or a closing that waits in the node, or one of its timers. A node holds such an event behind its wall clock while it waits for a sender or for a result. The node does not wait for that event and does not handle it. So such a node never goes past an event without handling it.
 

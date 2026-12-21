@@ -34,12 +34,12 @@ An app whose nodes run forever needs another way to stop. Below, `Ticker` never 
 
 <Python>
 
-**`raio.request_shutdown()`** asks every node of the app to shut down at one timestamp. **`raio.request_shutdown_after(delay)`** does the same, `delay` later. A node that has a **`shutdown`** method runs it once, at that timestamp.
+**`raio.request_shutdown()`** asks every node of the app to shut down at one timestamp. A node that has a **`shutdown`** method runs it once, at that timestamp.
 
 </Python>
 <Rust>
 
-**`node.request_shutdown()`** asks every node of the app to shut down at one timestamp. **`node.request_shutdown_after(delay)`** does the same, `delay` later. A node that has a method marked **`#[shutdown]`** runs it once, at that timestamp.
+**`node.request_shutdown()`** asks every node of the app to shut down at one timestamp. A node that has a method marked **`#[shutdown]`** runs it once, at that timestamp.
 
 </Rust>
 
@@ -189,7 +189,174 @@ listener shut down at (3ms, 1)
 
 </Rust>
 
-Both nodes shut down at `(3ms, 1)`. A timestamp is a time and a **microstep**, and `(3ms, 1)` is one microstep after `3ms`: the shutdown comes after everything else that happens at `3ms`, so the listener still receives the last value.
+Both nodes shut down at `(3ms, 1)`. A timestamp is a time and a **microstep**, and `(3ms, 1)` is one microstep after `3ms`. The request is for the timestamp one microstep after the call: the shutdown comes after everything else that happens at `3ms`, so the listener still receives the last value.
+
+### Shutdown After a Delay
+
+<Python>
+
+**`raio.request_shutdown_after(delay)`** asks for the shutdown at the timestamp of the call plus `delay`. The nodes run on until that timestamp. With `raio.request_shutdown_after(20 * MS)` in place of `raio.request_shutdown()` above, the ticker asks at `3ms` for a shutdown at `23ms`. It sends a value each millisecond up to `22ms`, and both nodes shut down at `23ms`.
+
+</Python>
+<Rust>
+
+**`node.request_shutdown_after(delay)`** asks for the shutdown at the timestamp of the call plus `delay`. The nodes run on until that timestamp. With `self.node.request_shutdown_after(20 * MS)` in place of `self.node.request_shutdown()` above, the ticker asks at `3ms` for a shutdown at `23ms`. It sends a value each millisecond up to `22ms`, and both nodes shut down at `23ms`.
+
+</Rust>
+
+A node cannot shut down at a timestamp that it has already reached. The **coordinator** of the app, which runs in the process that started the app, therefore sends the requested timestamp to every node. A node that is before it stays before it. A node that is at it or past it answers with the timestamp one microstep after its own. The app shuts down at the latest answer, which is then later than requested, and the coordinator prints a warning.
+
+Below, `Planner` asks at `1ms` for a shutdown `20ms` later, at `21ms`. It first works for 300 ms, so it is [behind its wall clock](timers.md#logical-time-during-work) by that much when it asks. `Clock` does not wait for the planner. It follows its own wall clock, and has been at `50ms` for a quarter of a second by then.
+
+![Diagram of late_shutdown.py](img/late_shutdown.svg)
+
+<Python>
+
+```python title="late_shutdown.py" {9,10,18}
+import time
+import raio
+from raio import MS, S, Node, task
+
+class Planner(Node):
+    @task
+    async def plan(self):
+        await raio.wait(1 * MS)
+        time.sleep(0.3)
+        raio.request_shutdown_after(20 * MS)
+
+    def shutdown(self):
+        print(f"planner shut down at {raio.now()}")
+
+class Clock(Node):
+    @task
+    async def tick(self):
+        await raio.wait(50 * MS)
+        while True:
+            print(f"tick at {raio.now()}")
+            await raio.wait(1 * S)
+
+    def shutdown(self):
+        print(f"clock shut down at {raio.now()}")
+
+raio.run(Planner(), Clock())
+```
+
+</Python>
+<Rust>
+
+```rust title="src/main.rs" {22,23,47}
+use raio::app::{App, Builder, Node, Ports, node};
+use raio::time::{MS, S};
+use std::thread;
+use std::time::Duration;
+
+#[derive(Ports)]
+struct Planner {
+    node: Node,
+}
+
+#[node]
+impl Planner {
+    fn new(builder: &mut Builder) -> Self {
+        Self {
+            node: builder.node(),
+        }
+    }
+
+    #[task]
+    async fn plan(&self) {
+        self.node.wait(1 * MS).await;
+        thread::sleep(Duration::from_millis(300));
+        self.node.request_shutdown_after(20 * MS);
+    }
+
+    #[shutdown]
+    fn shutdown(&self) {
+        println!("planner shut down at {}", self.node.now());
+    }
+}
+
+#[derive(Ports)]
+struct Clock {
+    node: Node,
+}
+
+#[node]
+impl Clock {
+    fn new(builder: &mut Builder) -> Self {
+        Self {
+            node: builder.node(),
+        }
+    }
+
+    #[task]
+    async fn tick(&self) {
+        self.node.wait(50 * MS).await;
+        loop {
+            println!("tick at {}", self.node.now());
+            self.node.wait(1 * S).await;
+        }
+    }
+
+    #[shutdown]
+    fn shutdown(&self) {
+        println!("clock shut down at {}", self.node.now());
+    }
+}
+
+fn main() {
+    let mut app = App::new();
+    app.create_node(Planner::new);
+    app.create_node(Clock::new);
+    app.run();
+}
+```
+
+</Rust>
+
+<Python>
+
+```console
+$ python late_shutdown.py
+tick at 50ms
+warning: the app shuts down at (50ms, 1) and not at 21ms as requested: node 2 was at or past 21ms when it was asked
+planner shut down at (50ms, 1)
+clock shut down at (50ms, 1)
+```
+
+</Python>
+<Rust>
+
+```console
+$ cargo run
+tick at 50ms
+warning: the app shuts down at (50ms, 1) and not at 21ms as requested: node 2 was at or past 21ms when it was asked
+planner shut down at (50ms, 1)
+clock shut down at (50ms, 1)
+```
+
+</Rust>
+
+The clock was at `50ms` when the coordinator asked it, so both nodes shut down at `(50ms, 1)` and not at `21ms`. The warning is one line on the standard error. It names the node with the latest answer by its id, the number that a [diagram](diagram.md#reading-a-diagram) shows in the corner of the node.
+
+A node never runs ahead of its wall clock. So every node is before the requested timestamp, and the app shuts down at it in every run, when `delay` is longer than the time by which the node that asks is behind its wall clock plus the time that the request takes to reach every node through the coordinator. With a shorter delay, a node with events of its own, such as a timer, can be at or past the requested timestamp. The timestamp of the shutdown then differs between runs.
+
+When several nodes ask, the first request that reaches the coordinator gives the timestamp. The coordinator ignores the later ones, without a warning.
+
+<Python>
+
+`raio.request_shutdown()` asks for the timestamp one microstep after the call. A node with events of its own, such as a timer, can be at that timestamp or past it in any run. The app then shuts down later in the same way, without a warning. In `shutdown.py` above, the listener handles only the values of the ticker, so it is never past the ticker: that app shuts down at `(3ms, 1)` in every run.
+
+In [fast-forward mode](../concepts/time.md#fast-forward) a node does not follow its wall clock, so a node with events of its own can be past the requested timestamp whatever the delay.
+
+</Python>
+<Rust>
+
+`node.request_shutdown()` asks for the timestamp one microstep after the call. A node with events of its own, such as a timer, can be at that timestamp or past it in any run. The app then shuts down later in the same way, without a warning. In the first program above, the listener handles only the values of the ticker, so it is never past the ticker: that app shuts down at `(3ms, 1)` in every run.
+
+A node in [fast-forward mode](../concepts/time.md#fast-forward) does not follow its wall clock, so such a node with events of its own can be past the requested timestamp whatever the delay.
+
+</Rust>
 
 ## Interrupt
 

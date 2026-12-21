@@ -384,3 +384,86 @@ fn a_replayed_node_runs_no_timer_that_the_interrupted_node_held_for_a_slow_sende
     assert_eq!(recorded_log, lines);
     assert_eq!(run_waiter(&path, true, true), recorded_log);
 }
+
+/// Logs a tick each 10ms without end, and asks the app to shut down at the tick `shutdown_tick`
+/// if it has one.
+#[derive(Ports)]
+struct Ticker {
+    node: Node,
+    shutdown_tick: Option<i64>,
+    log: Log,
+}
+
+#[node]
+impl Ticker {
+    #[task]
+    async fn start(&self) {
+        for tick in 1.. {
+            let timestamp = self.node.wait(10 * MS).await;
+            let line = format!("tick {tick} at {timestamp}");
+            self.log.borrow_mut().push(line);
+            if self.shutdown_tick == Some(tick) {
+                self.node.request_shutdown();
+            }
+        }
+    }
+
+    #[shutdown]
+    fn shutdown(&self) {
+        let shutdown = format!("shut down at {}", self.node.now());
+        self.log.borrow_mut().push(shutdown);
+    }
+}
+
+/// Run an app of one ticker for each entry of `tickers`: its `shutdown_tick`, and the path of
+/// the recording that it writes, or that it replays if `is_replay`. Return the log of each.
+fn run_tickers(tickers: &[(Option<i64>, Option<&Path>)], is_replay: bool) -> Vec<Vec<String>> {
+    let (coordinator, _, assign) = coordinate(tickers.len(), Vec::new());
+    let tickers: Vec<_> = (1..)
+        .zip(tickers)
+        .map(|(node_id, (shutdown_tick, path))| {
+            let (shutdown_tick, path) = (*shutdown_tick, path.map(Path::to_path_buf));
+            run_logged(assign(node_id), move |log| {
+                let ticker = create_node(|builder: &mut Builder| Ticker {
+                    node: builder.node(),
+                    shutdown_tick,
+                    log,
+                });
+                match path {
+                    Some(path) if is_replay => ticker.plugin(Replayer::new(path)),
+                    Some(path) => ticker.plugin(Recorder::new(path)),
+                    None => {}
+                }
+                ticker
+            })
+        })
+        .collect();
+    assert_eq!(coordinator.join().unwrap(), Ok(()));
+    let logs = tickers.into_iter().map(|ticker| ticker.join().unwrap());
+    logs.collect()
+}
+
+#[test]
+fn two_replayed_nodes_shut_down_each_at_its_recorded_timestamp_and_the_others_at_the_later() {
+    let early_path = recording_path("shutdown_at_30ms");
+    let late_path = recording_path("shutdown_at_60ms");
+    let early_log = run_tickers(&[(Some(3), Some(&early_path))], false).remove(0);
+    let late_log = run_tickers(&[(Some(6), Some(&late_path))], false).remove(0);
+    assert_eq!(early_log.last().unwrap(), "shut down at (30ms, 1)");
+    assert_eq!(late_log.last().unwrap(), "shut down at (60ms, 1)");
+
+    // The third ticker is not replayed and asks for no shutdown.
+    let tickers = [
+        (Some(3), Some(&*early_path)),
+        (Some(6), Some(&*late_path)),
+        (None, None),
+    ];
+    // The request of either replayed ticker can reach the coordinator first, so the app runs
+    // several times. Each replayed ticker offers its recorded timestamp and takes no other.
+    // The ticker that is not replayed runs on until the later of the two timestamps: it logs
+    // what the ticker with the later shutdown logged.
+    let logs = [early_log, late_log.clone(), late_log];
+    for _ in 0..5 {
+        assert_eq!(run_tickers(&tickers, true), logs);
+    }
+}

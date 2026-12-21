@@ -234,7 +234,10 @@ where
         let serve = async {
             // The nodes still to offer a timestamp, once a shutdown has been requested.
             let mut waiting: Option<BTreeSet<NodeId>> = None;
-            let mut latest = Time::NEVER;
+            // The timestamp that was asked for, if a later shutdown gets a warning.
+            let mut requested_timestamp = None;
+            // The latest offer, and the node that made it.
+            let mut latest_offer = (Time::NEVER, 0);
             let (mut failed, mut silent) = (Vec::new(), Vec::new());
             // The last time each running node was heard from.
             let mut heard: BTreeMap<NodeId, Instant> = senders
@@ -268,16 +271,23 @@ where
                         heard.insert(node_id, Instant::now());
                         match bytes.map(|bytes| serializer.deserialize(&bytes)) {
                             Some(NodeMessage::Heartbeat) => continue,
-                            Some(NodeMessage::RequestShutdown(delay)) => {
-                                // One shutdown serves every request.
+                            Some(NodeMessage::RequestShutdown {
+                                timestamp,
+                                warns_if_later,
+                            }) => {
+                                // One shutdown serves every request: the timestamp of the
+                                // first goes to every node.
                                 if waiting.is_none() && !interrupted {
-                                    let ask = CoordinatorMessage::RequestNodeShutdown(delay);
+                                    let ask = CoordinatorMessage::RequestNodeShutdown(timestamp);
                                     Self::broadcast(serializer, &mut senders, ask).await;
                                     waiting = Some(senders.keys().copied().collect());
+                                    requested_timestamp = warns_if_later.then_some(timestamp);
                                 }
                                 continue;
                             }
-                            Some(NodeMessage::ShutdownTime(time)) => latest = latest.max(time),
+                            Some(NodeMessage::ShutdownTime(offer)) => {
+                                latest_offer = latest_offer.max((offer, node_id));
+                            }
                             None => {
                                 senders.remove(&node_id);
                                 heard.remove(&node_id);
@@ -287,7 +297,16 @@ where
                             continue;
                         };
                         if waiting.remove(&node_id) && waiting.is_empty() {
-                            let shutdown = CoordinatorMessage::Shutdown(latest);
+                            let (shutdown, late_node_id) = latest_offer;
+                            match requested_timestamp {
+                                Some(requested) if shutdown > requested => eprintln!(
+                                    "warning: the app shuts down at {shutdown} and not at \
+                                     {requested} as requested: node {late_node_id} was at or \
+                                     past {requested} when it was asked"
+                                ),
+                                _ => {}
+                            }
+                            let shutdown = CoordinatorMessage::Shutdown(shutdown);
                             Self::broadcast(serializer, &mut senders, shutdown).await;
                         }
                         continue;
@@ -493,15 +512,28 @@ mod tests {
     /// How often the nodes of these tests send their heartbeat.
     const BEAT: Duration = Duration::from_millis(5);
 
-    /// Register a node whose current timestamp is `now` and send its heartbeat for as long as
-    /// `beats` allows; return the message that shuts the node down.
+    /// When a node of these tests asks for a shutdown at a timestamp.
+    #[derive(Clone, Copy)]
+    enum Request {
+        AtStart(Time),
+        /// When the coordinator asks the node for its offer: another request came first.
+        WhenAsked(Time),
+    }
+
+    /// Register a node and send its heartbeat for as long as `beats` allows; return the message
+    /// that shuts the node down. The node offers the timestamp that the coordinator sends, as a
+    /// node before that timestamp does, or `late_offer`, as a node at or past it does.
     fn spawn_node_until_shutdown(
         coordinator_endpoint: String,
         node_id: NodeId,
-        now: Time,
-        request: Option<Time>,
+        late_offer: Option<Time>,
+        request: Option<Request>,
         beats: Duration,
     ) -> std::thread::JoinHandle<CoordinatorMessage> {
+        let request_shutdown = |timestamp| NodeMessage::RequestShutdown {
+            timestamp,
+            warns_if_later: false,
+        };
         std::thread::spawn(move || {
             let link = Link::open(node_id, &coordinator_endpoint);
             Runtime::new().block_on(async move {
@@ -509,8 +541,8 @@ mod tests {
                 let reply: Reply =
                     SERIALIZER.deserialize(&sender.call(&SERIALIZER.serialize(&no_ports())).await);
                 assert_eq!(reply, Reply::Wired(Wiring::default()));
-                if let Some(delay) = request {
-                    let request = NodeMessage::RequestShutdown(delay);
+                if let Some(Request::AtStart(timestamp)) = request {
+                    let request = request_shutdown(timestamp);
                     sender.send(&SERIALIZER.serialize(&request)).await;
                 }
                 let silent_from = Instant::now() + beats;
@@ -527,8 +559,12 @@ mod tests {
                         }
                     };
                     match SERIALIZER.deserialize(&bytes) {
-                        CoordinatorMessage::RequestNodeShutdown(delay) => {
-                            let offer = NodeMessage::ShutdownTime(now + delay);
+                        CoordinatorMessage::RequestNodeShutdown(timestamp) => {
+                            if let Some(Request::WhenAsked(timestamp)) = request {
+                                let request = request_shutdown(timestamp);
+                                sender.send(&SERIALIZER.serialize(&request)).await;
+                            }
+                            let offer = NodeMessage::ShutdownTime(late_offer.unwrap_or(timestamp));
                             sender.send(&SERIALIZER.serialize(&offer)).await;
                         }
                         shutdown => return shutdown,
@@ -546,19 +582,46 @@ mod tests {
         Runtime::new().block_on(async {
             let coordinator = Coordinator::new(TRANSPORT, SERIALIZER).await;
             let endpoint = coordinator.endpoint().to_string();
-            let timestamps = [Time::new(3), Time::new(7), Time::new(5)];
+            // The first node asks for a shutdown at 10ns, and the other two are past it.
+            let late_offers = [None, Some(Time::new(17)), Some(Time::new(12))];
             let children: Vec<_> = (1..)
-                .zip(timestamps)
-                .map(|(node_id, now)| {
-                    // The first node asks for a delay of 10ns after the latest timestamp.
-                    let request = (node_id == 1).then_some(Time::new(10));
-                    spawn_node_until_shutdown(endpoint.clone(), node_id, now, request, ALWAYS)
+                .zip(late_offers)
+                .map(|(node_id, late_offer)| {
+                    let request = (node_id == 1).then_some(Request::AtStart(Time::new(10)));
+                    let endpoint = endpoint.clone();
+                    spawn_node_until_shutdown(endpoint, node_id, late_offer, request, ALWAYS)
                 })
                 .collect();
             let outcome = coordinator.run(unconnected(3), HashMap::new()).await;
             assert_eq!(outcome, Ok(()));
             for child in children {
                 let shutdown = CoordinatorMessage::Shutdown(Time::new(17));
+                assert_eq!(child.join().unwrap(), shutdown);
+            }
+        });
+    }
+
+    #[test]
+    fn the_first_request_gives_the_timestamp_of_the_shutdown_and_a_later_one_changes_nothing() {
+        Runtime::new().block_on(async {
+            let coordinator = Coordinator::new(TRANSPORT, SERIALIZER).await;
+            let endpoint = coordinator.endpoint().to_string();
+            let requests = [
+                Some(Request::AtStart(Time::new(10))),
+                Some(Request::WhenAsked(Time::new(20))),
+                None,
+            ];
+            // Every node offers the timestamp that the coordinator sends.
+            let children: Vec<_> = (1..)
+                .zip(requests)
+                .map(|(node_id, request)| {
+                    spawn_node_until_shutdown(endpoint.clone(), node_id, None, request, ALWAYS)
+                })
+                .collect();
+            let outcome = coordinator.run(unconnected(3), HashMap::new()).await;
+            assert_eq!(outcome, Ok(()));
+            for child in children {
+                let shutdown = CoordinatorMessage::Shutdown(Time::new(10));
                 assert_eq!(child.join().unwrap(), shutdown);
             }
         });
@@ -573,7 +636,7 @@ mod tests {
             coordinator.handle().shutdown_now();
             let children: Vec<_> = (1..=3)
                 .map(|node_id| {
-                    spawn_node_until_shutdown(endpoint.clone(), node_id, Time::ZERO, None, ALWAYS)
+                    spawn_node_until_shutdown(endpoint.clone(), node_id, None, None, ALWAYS)
                 })
                 .collect();
             let outcome = coordinator.run(unconnected(3), HashMap::new()).await;
@@ -591,7 +654,7 @@ mod tests {
             let endpoint = coordinator.endpoint().to_string();
             let children: Vec<_> = (1..=2)
                 .map(|node_id| {
-                    spawn_node_until_shutdown(endpoint.clone(), node_id, Time::ZERO, None, ALWAYS)
+                    spawn_node_until_shutdown(endpoint.clone(), node_id, None, None, ALWAYS)
                 })
                 .collect();
             let handle = coordinator.handle();
@@ -616,10 +679,10 @@ mod tests {
             let mut coordinator = Coordinator::new(TRANSPORT, SERIALIZER).await;
             coordinator.heartbeat_timeout = 8 * BEAT;
             let endpoint = coordinator.endpoint().to_string();
-            let healthy = spawn_node_until_shutdown(endpoint.clone(), 1, Time::ZERO, None, ALWAYS);
+            let healthy = spawn_node_until_shutdown(endpoint.clone(), 1, None, None, ALWAYS);
             // This node sends its heartbeat for several timeouts and then hangs.
             let heartbeats = 4 * coordinator.heartbeat_timeout;
-            let silent = spawn_node_until_shutdown(endpoint, 2, Time::ZERO, None, heartbeats);
+            let silent = spawn_node_until_shutdown(endpoint, 2, None, None, heartbeats);
             let start = Instant::now();
             let outcome = coordinator.run(unconnected(2), HashMap::new()).await;
             // The coordinator does not wait for the silent node, whose link is still open.

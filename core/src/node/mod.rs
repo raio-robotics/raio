@@ -78,16 +78,23 @@ impl Node {
         self.scheduler.aborted.set(true);
     }
 
-    /// Ask every node of the app to shut down a microstep after the latest of their current
-    /// timestamps.
+    /// Ask every node of the app to shut down one microstep after the current timestamp of
+    /// this node. The app shuts down later if another node is at or past that timestamp when
+    /// the coordinator asks it, as a node with events of its own, such as a timer, can be.
     pub fn request_shutdown(&self) {
-        self.request_shutdown_after(Time::ZERO.next_microstep());
+        let timestamp = self.scheduler.now().next_microstep();
+        self.scheduler.request_shutdown_at(timestamp, false);
     }
 
-    /// Ask every node of the app to shut down `delay` after the latest of their current timestamps.
+    /// Ask every node of the app to shut down `delay` after the current timestamp of this node.
+    /// The app shuts down later, with a warning on the standard error, if another node is at or
+    /// past that timestamp when the coordinator asks it. A node that the wall clock paces is not,
+    /// if `delay` is longer than the time by which this node is behind its wall clock plus the
+    /// time that the request takes to reach every node.
     pub fn request_shutdown_after(&self, delay: Time) {
         assert!(delay > Time::ZERO, "a shutdown needs a positive delay");
-        self.scheduler.request_shutdown(delay);
+        let timestamp = self.scheduler.now() + delay;
+        self.scheduler.request_shutdown_at(timestamp, true);
     }
 
     /// Wait for a logical duration and return the timestamp at which it ends.

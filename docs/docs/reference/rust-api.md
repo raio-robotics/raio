@@ -97,6 +97,7 @@ The two APIs have the same concepts under slightly different names:
 | Limit the wait for every sender of a node | `app.create_node(B::new).maxwait(d)` | `b.maxwait(d)` |
 | Connect physically | `app.connect(&a.out, &b.input).physical()` | `raio.connect(a.out, b.inp, physical=True)` |
 | Shut the app down | `node.request_shutdown()` | `raio.request_shutdown()` |
+| Shut the app down at a later timestamp | `node.request_shutdown_after(d)` | `raio.request_shutdown_after(d)` |
 | Run at shutdown | `#[shutdown]` on a method | `def shutdown(self)` |
 | Draw the app | `app.diagram("app.svg")` | `raio.diagram("app.svg", a, b)` |
 | Add a plugin to a node | `node.plugin(plugin)` on what `create_node` returns | `node.plugin(plugin)` |

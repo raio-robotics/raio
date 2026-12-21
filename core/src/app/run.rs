@@ -456,7 +456,8 @@ mod tests {
             .take_while(|tick| *tick < shutdown)
             .collect();
         assert_eq!(received, ticks);
-        // The sink asked at 3ms for a shutdown 2ms after the latest node's timestamp.
+        // The sink asked at 3ms for a shutdown at 5ms. The source does not wait for the sink, so
+        // it can be past 5ms when the coordinator asks it, and the shutdown is then later.
         assert!(shutdown >= 5 * MS, "{shutdown}");
     }
 

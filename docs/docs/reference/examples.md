@@ -28,6 +28,7 @@ Run one with `python python/examples/<name>.py` from the repository.
 | [`physical.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/physical.py) | A loop closed by a physical connection. |
 | [`serializer.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/serializer.py) | A connection with its own serializer. |
 | [`shutdown.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/shutdown.py) | Shutting down every node at one timestamp. |
+| [`late_shutdown.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/late_shutdown.py) | A shutdown that is later than requested, and its warning. |
 | [`interrupt.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/interrupt.py) | Shutdown methods that run on Ctrl-C. |
 | [`scale.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/scale.py) | The Python declaration of a Rust node. |
 | [`mixed.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/mixed.py) | A Rust node between two Python nodes. |
@@ -69,6 +70,7 @@ Run one with `cargo run --example <name>`.
 | [`physical.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/physical.rs) | A loop closed by a physical connection. |
 | [`serializer.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/serializer.rs) | A connection with its own serializer. |
 | [`shutdown.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/shutdown.rs) | Shutting down every node at one timestamp. |
+| [`late_shutdown.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/late_shutdown.rs) | A shutdown that is later than requested, and its warning. |
 | [`interrupt.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/interrupt.rs) | Shutdown functions that run on Ctrl-C. |
 | [`failure.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/failure.rs) | A node that fails, and the app shutting down around it. |
 | [`silent.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/silent.rs) | A node that blocks its thread and misses its heartbeats. |

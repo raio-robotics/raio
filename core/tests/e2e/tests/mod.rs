@@ -3,4 +3,5 @@
 mod maxwait;
 mod plugin;
 mod reaction_order;
+mod shutdown;
 mod worker_threads;

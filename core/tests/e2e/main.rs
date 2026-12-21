@@ -283,6 +283,29 @@ fn shutdown() {
 }
 
 #[test]
+fn late_shutdown() {
+    let output = Command::new(example("late_shutdown")).output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort(); // The two nodes print from their own processes.
+    assert_eq!(
+        lines,
+        [
+            "clock shut down at (50ms, 1)",
+            "planner shut down at (50ms, 1)",
+            "tick at 50ms",
+        ]
+    );
+    // The clock, node 2, was at 50ms when the planner asked for a shutdown at 21ms.
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "warning: the app shuts down at (50ms, 1) and not at 21ms as requested: node 2 was at \
+         or past 21ms when it was asked\n"
+    );
+}
+
+#[test]
 fn interrupt() {
     // The app gets a process group of its own, as it has in a terminal.
     let mut app = Command::new(example("interrupt"))

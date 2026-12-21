@@ -4,7 +4,7 @@ import time
 
 import pytest
 import raio
-from raio import MS, InputPort, Node, OutputPort, Time, reaction, task
+from raio import HOUR, MS, InputPort, Node, OutputPort, Time, reaction, task
 from nodes import lines
 
 
@@ -54,16 +54,92 @@ def test_a_requested_shutdown_stops_every_node_at_one_timestamp(capfd):
 
 
 def test_a_shutdown_can_be_requested_for_a_later_timestamp(capfd):
-    ticker, sink = Endless(0, 3 * MS), Sink()
+    ticker, sink = Endless(0, 20 * MS), Sink()
     raio.connect(ticker.out, sink.inp)
     raio.run(ticker, sink)
-    assert lines(capfd) == [
-        "sink got 0 at 1ms",
-        "sink got 1 at 2ms",
-        "sink got 2 at 3ms",  # The tasks run on until the shutdown, where none of them runs.
-        "sink shut down at 4ms",
-        "ticker shut down at 4ms",
+    captured = capfd.readouterr()
+    # The ticker asked at 1ms for a shutdown at 21ms. The tasks run on until the shutdown, where
+    # none of them runs.
+    ticks = [f"sink got {count} at {count + 1}ms" for count in range(20)]
+    shutdowns = ["sink shut down at 21ms", "ticker shut down at 21ms"]
+    assert sorted(captured.out.splitlines()) == sorted(ticks + shutdowns)
+    assert captured.err == ""
+
+
+class Asker(Node):
+    """Asks at 1ms for a shutdown, once it has kept its thread busy for `busy_seconds`."""
+
+    def __init__(self, name: str, busy_seconds: float, delay: Time | None):
+        self.name, self.busy_seconds, self.delay = name, busy_seconds, delay
+
+    @task
+    async def main(self):
+        await raio.wait(1 * MS)
+        time.sleep(self.busy_seconds)
+        if self.delay is None:
+            raio.request_shutdown()
+        else:
+            raio.request_shutdown_after(self.delay)
+
+    def shutdown(self):
+        print(f"{self.name} shut down at {raio.now()}")
+
+
+class Clock(Node):
+    """Has a timer at 50ms and none in the hour after it."""
+
+    @task
+    async def main(self):
+        await raio.wait(50 * MS)
+        await raio.wait(1 * HOUR)
+
+    def shutdown(self):
+        print(f"clock shut down at {raio.now()}")
+
+
+def test_an_app_with_one_node_shuts_down_at_the_requested_timestamp(capfd):
+    raio.run(Asker("node", 0, 20 * MS))
+    captured = capfd.readouterr()
+    assert captured.out.splitlines() == ["node shut down at 21ms"]
+    assert captured.err == ""
+
+
+def test_the_first_request_gives_the_timestamp_of_the_shutdown_when_two_nodes_ask(capfd):
+    # The second node is busy when the coordinator asks it for the shutdown at 21ms: it asks for
+    # one at 51ms before it reads the question.
+    raio.run(Asker("first", 0, 20 * MS), Asker("second", 0.5, 50 * MS))
+    captured = capfd.readouterr()
+    assert sorted(captured.out.splitlines()) == [
+        "first shut down at 21ms",
+        "second shut down at 21ms",
     ]
+    assert captured.err == ""
+
+
+def test_a_node_past_the_requested_timestamp_makes_the_shutdown_later_with_a_warning(capfd):
+    # The asker is at 1ms for half a second, and the clock, which does not wait for it, is at
+    # 50ms when the coordinator asks it for the shutdown at 21ms.
+    raio.run(Asker("asker", 0.5, 20 * MS), Clock())
+    captured = capfd.readouterr()
+    assert sorted(captured.out.splitlines()) == [
+        "asker shut down at (50ms, 1)",
+        "clock shut down at (50ms, 1)",
+    ]
+    assert captured.err == (
+        "warning: the app shuts down at (50ms, 1) and not at 21ms as requested: "
+        "node 2 was at or past 21ms when it was asked\n"
+    )
+
+
+def test_a_shutdown_requested_without_a_delay_gives_no_warning_when_it_is_later(capfd):
+    # The asker asks for a shutdown at (1ms, 1), and the clock is at 50ms.
+    raio.run(Asker("asker", 0.5, None), Clock())
+    captured = capfd.readouterr()
+    assert sorted(captured.out.splitlines()) == [
+        "asker shut down at (50ms, 1)",
+        "clock shut down at (50ms, 1)",
+    ]
+    assert captured.err == ""
 
 
 class Brief(Node):

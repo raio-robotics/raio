@@ -83,8 +83,8 @@ These functions are called from a task or a reaction of a running node.
 | `raio.spawn(coroutine, maxwait=w)` | Limits the wait for the result: the node handles the timestamp of the result, or a later one, once the wall clock has reached that timestamp plus `w`. A result that arrives after the node has handled its timestamp is late, and the node handles it one microstep after its current timestamp. |
 | `raio.spawn(coroutine, physical=True)` | The result gets the node's wall clock at its arrival as its timestamp. The node never waits for it. Takes no `return_after` and no `maxwait`. |
 | `await task`, `task.done()` | The result of the coroutine of a `Task`, and whether the coroutine has finished. An error in the coroutine is raised in the tasks that await the `Task` when the error is raised, and fails the node if no task awaits it then. |
-| `raio.request_shutdown()` | Asks every node to shut down a microstep after the latest of their current timestamps. |
-| `raio.request_shutdown_after(delay)` | The same, `delay` later. |
+| `raio.request_shutdown()` | Asks every node to shut down one microstep after the timestamp of the call. If a node is at or past that timestamp when the coordinator asks it, every node shuts down one microstep after the latest timestamp of such a node. |
+| `raio.request_shutdown_after(delay)` | Asks every node to shut down at the timestamp of the call plus `delay`, a `Time` above zero. The app shuts down at that timestamp in every run if `delay` is longer than the time by which the caller is behind its wall clock plus the time that the request takes to reach every node. If a node is at or past the timestamp when the coordinator asks it, the app shuts down later, as for `request_shutdown`, and one line on the standard error says so, such as `warning: the app shuts down at (50ms, 1) and not at 21ms as requested: node 2 was at or past 21ms when it was asked`. See [Shutdown After a Delay](../tutorial/shutdown.md#shutdown-after-a-delay). |
 
 :::note
 

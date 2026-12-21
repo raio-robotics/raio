@@ -95,14 +95,17 @@ fn wait(duration: &PyTime) -> PyResult<Awaitable> {
     }))
 }
 
-/// Ask every node of the app to shut down a microstep after the latest of their current timestamps.
+/// Ask every node of the app to shut down one microstep after the current timestamp of this
+/// node, or later if another node is at or past that timestamp when the coordinator asks it.
 #[pyfunction]
 fn request_shutdown() -> PyResult<()> {
     running()?.node.request_shutdown();
     Ok(())
 }
 
-/// Ask every node of the app to shut down `delay` after the latest of their current timestamps.
+/// Ask every node of the app to shut down `delay` after the current timestamp of this node, or
+/// later, with a warning on the standard error, if another node is at or past that timestamp
+/// when the coordinator asks it.
 #[pyfunction]
 fn request_shutdown_after(delay: &PyTime) -> PyResult<()> {
     let (running, delay) = (running()?, delay.0);

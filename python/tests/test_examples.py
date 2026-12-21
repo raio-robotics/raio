@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
-NAMES = ["action", "hello", "join", "maxwait", "maxwait_node", "mixed", "physical"]
+NAMES = ["action", "hello", "join", "late_shutdown", "maxwait", "maxwait_node", "mixed", "physical"]
 NAMES += ["ping_pong", "plugin", "reaction", "same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
 
 
@@ -43,6 +43,19 @@ def test_join(finished):
     assert sorted(printed(finished, "join")) == sorted(
         [f"consume {i} at {i + 1}s" for i in range(4)]
         + [f"produce {i} at {700 * (i + 1)}ms" for i in range(4)]
+    )
+
+
+def test_late_shutdown(finished):
+    assert sorted(printed(finished, "late_shutdown")) == [
+        "clock shut down at (50ms, 1)",
+        "planner shut down at (50ms, 1)",
+        "tick at 50ms",
+    ]
+    # The clock, node 2, was at 50ms when the planner asked for a shutdown at 21ms.
+    assert finished["late_shutdown"].stderr == (
+        "warning: the app shuts down at (50ms, 1) and not at 21ms as requested: "
+        "node 2 was at or past 21ms when it was asked\n"
     )
 
 
