@@ -82,7 +82,7 @@ The two APIs have the same concepts under slightly different names:
 | Wait in logical time | `node.wait(10 * MS).await` | `await raio.wait(10 * MS)` |
 | Next value of an input | `input.wait().await` | `await port`, `async for value in port` |
 | Value at the current timestamp | `input.get()` | `port.value` when `port.present` |
-| Latest value and its timestamp | `input.latest()` | `port.value` and `port.time` |
+| Latest value and its timestamp | `input.latest()` | `port.value` and `port.timestamp` |
 | Set an output | `out.set(value)` | `out.set(value)` |
 | Declare a task | `#[task]` on an `async` method | `@task` on an `async` method |
 | React to inputs | `#[reaction(a, b)]` on a method | `@reaction(a, b)` on a method |

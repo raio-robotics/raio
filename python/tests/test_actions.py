@@ -14,8 +14,8 @@ class Feeder(Node):
         threading.Thread(target=self.feed).start()
         last = raio.now()
         async for number in self.numbers:
-            later, last = self.numbers.time > last, self.numbers.time
-            print(number, self.numbers.time == raio.now(), later)
+            later, last = self.numbers.timestamp > last, self.numbers.timestamp
+            print(number, self.numbers.timestamp == raio.now(), later)
         print("closed", self.numbers.closed)
 
     def feed(self):
@@ -74,7 +74,7 @@ class Reactor(Node):
 
     @reaction(wake)
     def show(self):
-        print(self.wake.value, self.wake.time == raio.now())
+        print(self.wake.value, self.wake.timestamp == raio.now())
 
 
 def test_an_action_triggers_a_reaction(capfd):
@@ -103,8 +103,8 @@ class Listener(Node):
     @reaction(inp)
     def show(self):
         # The delay of the connection is 10ms.
-        print(f"sent at {self.inp.time - 10 * MS}")
-        print("received", self.inp.value, self.inp.time == raio.now())
+        print(f"sent at {self.inp.timestamp - 10 * MS}")
+        print("received", self.inp.value, self.inp.timestamp == raio.now())
 
 
 def test_a_value_sent_at_the_timestamp_of_an_action_has_that_timestamp_plus_the_delay(capfd):

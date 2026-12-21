@@ -507,7 +507,7 @@ class Supplied(Node):
     @task
     async def receive(self):
         async for value in self.inp:
-            print(f"input {value} sent for {self.inp.time} at {raio.now()}")
+            print(f"input {value} sent for {self.inp.timestamp} at {raio.now()}")
             self.out.set(value)
         print(f"input closed at {raio.now()}")
 

@@ -44,7 +44,7 @@ Input ports and actions are read in the same way:
 | | |
 |---|---|
 | `port.value` | The latest value, or `None` before the first one. |
-| `port.time` | The timestamp of the latest value, or `Time.NEVER` before the first one. A late value has a timestamp earlier than `raio.now()`. |
+| `port.timestamp` | The timestamp of the latest value, or `Time.NEVER` before the first one. A late value has a timestamp earlier than `raio.now()`. |
 | `port.present` | `True` if a value arrived at the current timestamp. |
 | `port.closed` | `True` once the port has closed: no more values will arrive. |
 | `await port` | The next value after the current timestamp. Raises `raio.Closed` if the port closes. |

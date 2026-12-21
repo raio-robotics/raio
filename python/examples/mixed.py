@@ -18,7 +18,7 @@ class Display(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"{self.inp.value} at {self.inp.time}")
+        print(f"{self.inp.value} at {self.inp.timestamp}")
 
 
 # The middle node is written in Rust; its connections to the Python nodes use MessagePack.

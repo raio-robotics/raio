@@ -35,7 +35,7 @@ class Sink(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"sink got {self.inp.value} at {self.inp.time}")
+        print(f"sink got {self.inp.value} at {self.inp.timestamp}")
 
     def shutdown(self):
         print(f"sink shut down at {raio.now()}")

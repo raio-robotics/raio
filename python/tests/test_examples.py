@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
-NAMES = ["action", "hello", "join", "maxwait", "mixed", "physical", "ping_pong", "plugin"]
-NAMES += ["reaction", "same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
+NAMES = ["action", "hello", "join", "maxwait", "maxwait_node", "mixed", "physical"]
+NAMES += ["ping_pong", "plugin", "reaction", "same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
 
 
 def run_example(name):
@@ -52,7 +52,18 @@ def test_maxwait(finished):
         "control at 1ms",
         "control at 2ms",
         "control at 3ms",
-        "received plan of 1ms at (3ms, 1)",
+        "received plan of 1ms at (3ms, 1), late",
+    ]
+
+
+def test_maxwait_node(finished):
+    # The controller waited for the fast planner and went on without the slow one.
+    assert printed(finished, "maxwait_node") == [
+        "control at 1ms",
+        "received fast plan of 1ms, on time",
+        "control at 2ms",
+        "control at 3ms",
+        "received slow plan of 1ms, late",
     ]
 
 

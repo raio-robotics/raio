@@ -20,8 +20,8 @@ class Ping(Node):
             self.out.set(count)
             self.forwarded.set(count)
             reply = await self.inp
-            late = self.inp.time < raio.now()
-            print(f"ping got {reply} of {self.inp.time} at {raio.now()}, late {late}")
+            late = self.inp.timestamp < raio.now()
+            print(f"ping got {reply} of {self.inp.timestamp} at {raio.now()}, late {late}")
             self.forwarded.set(reply)
 
 
@@ -115,11 +115,11 @@ class Controller(Node):
 
     @reaction(slow)
     def show_slow(self):
-        print(f"slow plan of {self.slow.time}, late {self.slow.time < raio.now()}")
+        print(f"slow plan of {self.slow.timestamp}, late {self.slow.timestamp < raio.now()}")
 
     @reaction(fast)
     def show_fast(self):
-        print(f"fast plan of {self.fast.time}, late {self.fast.time < raio.now()}")
+        print(f"fast plan of {self.fast.timestamp}, late {self.fast.timestamp < raio.now()}")
 
 
 def test_a_node_waits_for_each_sender_no_longer_than_the_maxwait_of_its_connection(capfd):
@@ -202,7 +202,7 @@ class Stopper(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"plan of {self.inp.time}")
+        print(f"plan of {self.inp.timestamp}")
 
     def shutdown(self):
         print(f"shut down at {raio.now()}")
