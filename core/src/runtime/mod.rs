@@ -92,12 +92,13 @@ impl Runtime {
     }
 
     /// Spawn a user task whose default waker requests physical resumption.
-    pub fn spawn(&self, future: impl Future<Output = ()> + 'static) -> TaskId {
+    pub fn spawn_user_task(&self, future: impl Future<Output = ()> + 'static) -> TaskId {
         self.spawn_kind(future, WakeKind::Physical)
     }
 
-    /// Spawn an internal task whose default waker resumes at the current timestamp.
-    pub fn spawn_internal(&self, future: impl Future<Output = ()> + 'static) -> TaskId {
+    /// Spawn a system task, which is a task of RAIO itself. Its default waker resumes at the
+    /// current timestamp.
+    pub fn spawn_system_task(&self, future: impl Future<Output = ()> + 'static) -> TaskId {
         self.spawn_kind(future, WakeKind::Resume)
     }
 
@@ -162,13 +163,18 @@ impl Runtime {
         })
     }
 
-    /// Wake the tasks whose I/O is ready or whose timers are due, without waiting. A runtime
+    /// Wake the tasks whose I/O is ready or whose timers are due, without waiting.
+    pub(crate) fn poll_io_now(&self) {
+        let now = Instant::now();
+        Driver::with(|driver| driver.wait(Some(now))).expect("the I/O poller failed");
+        self.io_polled.set(now);
+    }
+
+    /// Call `poll_io_now` if the last look for ready I/O is at least a poll period ago. A runtime
     /// that never waits calls this between its tasks; most calls return at once.
     pub(crate) fn poll_io(&self) {
-        let now = Instant::now();
-        if now.duration_since(self.io_polled.get()) >= IO_POLL_PERIOD {
-            Driver::with(|driver| driver.wait(Some(now))).expect("the I/O poller failed");
-            self.io_polled.set(now);
+        if self.io_polled.get().elapsed() >= IO_POLL_PERIOD {
+            self.poll_io_now();
         }
     }
 
@@ -196,7 +202,7 @@ impl Runtime {
     pub fn block_on<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> T {
         let output = Rc::new(Cell::new(None));
         let slot = output.clone();
-        let root = self.spawn_internal(async move { slot.set(Some(future.await)) });
+        let root = self.spawn_system_task(async move { slot.set(Some(future.await)) });
         while !self.finished(root) {
             if let Some((task, _)) = self.wait_wake_until(None) {
                 self.poll(task);
@@ -218,7 +224,7 @@ mod tests {
         // Rc allows the test to use a future that cannot move between threads.
         let count = Rc::new(Cell::new(0));
         let c = count.clone();
-        rt.spawn(async move { c.set(c.get() + 1) });
+        rt.spawn_user_task(async move { c.set(c.get() + 1) });
         let c = count.clone();
         rt.block_on(async move { c.set(c.get() + 10) });
         assert_eq!(count.get(), 11);
@@ -245,7 +251,7 @@ mod tests {
     #[test]
     fn a_wake_carries_the_kind_of_its_waker() {
         let rt = Runtime::new();
-        let task = rt.spawn(async {});
+        let task = rt.spawn_user_task(async {});
         rt.next_wake().unwrap(); // Discard the wake that schedules the first poll.
         rt.waker_for(task, WakeKind::Physical).wake();
         assert_eq!(rt.next_wake(), Some((task, WakeKind::Physical)));
@@ -255,7 +261,9 @@ mod tests {
     #[test]
     fn wakes_queued_together_are_taken_in_the_order_their_tasks_were_spawned() {
         let rt = Runtime::new();
-        let tasks: Vec<_> = (0..4).map(|_| rt.spawn(std::future::pending())).collect();
+        let tasks: Vec<_> = (0..4)
+            .map(|_| rt.spawn_user_task(std::future::pending()))
+            .collect();
         while rt.next_wake().is_some() {} // Discard the wakes that schedule the first polls.
         for task in tasks.iter().rev() {
             rt.waker_for(*task, WakeKind::Resume).wake();
@@ -268,7 +276,10 @@ mod tests {
     #[test]
     fn a_wake_queued_during_a_round_waits_for_the_next_round() {
         let rt = Runtime::new();
-        let (first, second) = (rt.spawn(YieldOnce(false)), rt.spawn(async {}));
+        let (first, second) = (
+            rt.spawn_user_task(YieldOnce(false)),
+            rt.spawn_user_task(async {}),
+        );
         assert_eq!(rt.next_wake(), Some((first, WakeKind::Resume)));
         rt.poll(first); // The first task wakes itself.
         // The second task was woken with the first, so it runs before the first runs again.
@@ -281,7 +292,7 @@ mod tests {
         let rt = Rc::new(Runtime::new());
         let resume = Rc::new(RefCell::new(None));
         let slot = resume.clone();
-        let task = rt.spawn(async move {
+        let task = rt.spawn_user_task(async move {
             std::future::poll_fn(|cx| {
                 *slot.borrow_mut() = Some(Runtime::waker(cx, WakeKind::Resume));
                 Poll::Ready(())

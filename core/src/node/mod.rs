@@ -8,8 +8,11 @@ use std::future::Future;
 use std::rc::Rc;
 use std::task::Poll;
 
+use crate::app::ExternalTask;
 use crate::runtime::{Runtime, WakeKind};
+use crate::serializer::Payload;
 use crate::time::Time;
+pub(crate) use scheduler::SuppliedEvents;
 pub use scheduler::{EventSink, EventSource, NodeScheduler};
 
 /// Identifies a process of an app. The coordinator is 0, and the nodes count from 1 in the order
@@ -17,6 +20,14 @@ pub use scheduler::{EventSink, EventSource, NodeScheduler};
 pub type NodeId = usize;
 
 /// Provides user tasks with the node's clock and waiting operations.
+///
+/// A task cannot ask whether the current timestamp came from the wall clock:
+///
+/// ```compile_fail
+/// fn is_physical(node: &raio::app::Node) -> bool {
+///     node.is_physical()
+/// }
+/// ```
 pub struct Node {
     pub(crate) scheduler: Rc<NodeScheduler>,
 }
@@ -32,19 +43,34 @@ impl Node {
         self.scheduler.physical_now()
     }
 
-    /// True if the current timestamp was caused by a physical event.
-    pub fn is_physical(&self) -> bool {
-        self.scheduler.is_physical()
-    }
-
     /// True if the current timestamp's frame has been sent.
     pub fn timestamp_complete(&self) -> bool {
         self.scheduler.timestamp_complete()
     }
 
-    /// Spawn another user task on this node.
-    pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
-        self.scheduler.spawn(task);
+    /// Run a future on a worker thread of the process, in parallel with the node's tasks. The
+    /// future starts at once. The worker thread only polls it, and provides no runtime of an
+    /// async library. A panic of the future fails the node.
+    ///
+    /// The future and its result are `Send + 'static`, so the future cannot hold a port or the
+    /// `Node`:
+    ///
+    /// ```compile_fail
+    /// fn spawn_with_the_node(node: std::rc::Rc<raio::app::Node>) {
+    ///     let held = node.clone();
+    ///     drop(node.spawn(async move { held.now() }));
+    /// }
+    /// ```
+    pub fn spawn<T: Payload + Send>(
+        &self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> ExternalTask<T> {
+        ExternalTask::start(&self.scheduler, future)
+    }
+
+    /// Start another task of this node, on the node's thread.
+    pub fn spawn_internal(&self, task: impl Future<Output = ()> + 'static) {
+        self.scheduler.spawn_user_task(task);
     }
 
     /// Stop running the node as soon as the current poll returns.
@@ -52,16 +78,23 @@ impl Node {
         self.scheduler.aborted.set(true);
     }
 
-    /// Ask every node of the app to shut down a microstep after the latest of their current
-    /// timestamps.
+    /// Ask every node of the app to shut down one microstep after the current timestamp of
+    /// this node. The app shuts down later if another node is at or past that timestamp when
+    /// the coordinator asks it, as a node with events of its own, such as a timer, can be.
     pub fn request_shutdown(&self) {
-        self.request_shutdown_after(Time::ZERO.next_microstep());
+        let timestamp = self.scheduler.now().next_microstep();
+        self.scheduler.request_shutdown_at(timestamp, false);
     }
 
-    /// Ask every node of the app to shut down `delay` after the latest of their current timestamps.
+    /// Ask every node of the app to shut down `delay` after the current timestamp of this node.
+    /// The app shuts down later, with a warning on the standard error, if another node is at or
+    /// past that timestamp when the coordinator asks it. A node that the wall clock paces is not,
+    /// if `delay` is longer than the time by which this node is behind its wall clock plus the
+    /// time that the request takes to reach every node.
     pub fn request_shutdown_after(&self, delay: Time) {
         assert!(delay > Time::ZERO, "a shutdown needs a positive delay");
-        self.scheduler.request_shutdown(delay);
+        let timestamp = self.scheduler.now() + delay;
+        self.scheduler.request_shutdown_at(timestamp, true);
     }
 
     /// Wait for a logical duration and return the timestamp at which it ends.
@@ -71,7 +104,7 @@ impl Node {
         let alarm = self
             .scheduler
             .alarms
-            .set(target, self.scheduler.is_physical());
+            .set(target, self.scheduler.is_physical.get());
         std::future::poll_fn(|cx| {
             if self.scheduler.now() >= target {
                 return Poll::Ready(());

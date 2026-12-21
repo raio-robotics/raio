@@ -5,7 +5,9 @@ from __future__ import annotations
 import inspect
 
 from .._rs import core
+from .._rs.core import Time
 from . import states
+from .plugin import Plugin
 from .ports import _Input, _Port
 from .utils import declared
 
@@ -36,6 +38,8 @@ def reaction(*triggers):
 class _NodeMeta(type):
     def __call__(cls, *args, **kwargs):
         node = cls.__new__(cls)
+        node._plugins = []  # in the order in which they were added
+        node._maxwait = None  # of each connection into the node that has none of its own
         node._ports = []  # every port of the node, in the order the class declares them
         # Each instance gets its own port for every port declared on the class.
         for name, declaration in declared(cls, lambda value: isinstance(value, _Port)):
@@ -54,6 +58,25 @@ class _NodeMeta(type):
 class Node(metaclass=_NodeMeta):
     """A unit of computation with its own process, ports, tasks, and logical clock."""
 
+    def plugin(self, plugin: Plugin) -> None:
+        """Add a plugin to the node, such as a recorder, before the app runs.
+
+        The node calls the hooks of its plugins in the order in which they were added.
+        """
+        if not isinstance(plugin, Plugin):
+            raise TypeError(f"plugin takes an instance of raio.Plugin, got {plugin!r}")
+        self._plugins.append(plugin)
+
+    def maxwait(self, maxwait: Time) -> None:
+        """Wait for a sender no longer than this on the wall clock; set it before the app runs.
+
+        It applies to every connection into the node that is not physical and has no maxwait
+        of its own.
+        """
+        if not isinstance(maxwait, Time) or maxwait < Time.ZERO:
+            raise ValueError("a node maxwait is a Time of zero or more")
+        self._maxwait = maxwait
+
     def shutdown(self) -> None:
         """Run once when the node shuts down, with the app or on its own; override to use it.
 
@@ -67,6 +90,10 @@ class RustNode(Node):
 
     The class declares the node's ports in the order in which the Rust node builds them.
     """
+
+    def plugin(self, plugin: Plugin) -> None:
+        name = type(self).__name__
+        raise TypeError(f"{name} is a Rust node, which takes its plugins in its own program")
 
     def start(self, node_id: int, coordinator_endpoint: str):
         """Start the program that runs this node of the app and return its `subprocess.Popen`.

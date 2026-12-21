@@ -1,6 +1,6 @@
 //! Creating one node, and running it in the process that a launcher assigned to it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::ops::Deref;
 use std::pin::Pin;
@@ -8,10 +8,13 @@ use std::rc::Rc;
 
 use super::builder::{Builder, Ports};
 use super::connection::connect_node;
+use super::supply::start_plugins;
 use crate::coordinator::Link;
 use crate::diagram::{DiagramNode, DiagramTask};
 use crate::node::{NodeId, NodeScheduler};
+use crate::plugin::Plugin;
 use crate::runtime::{BoxFuture, Runtime};
+use crate::time::Time;
 
 type Run = Box<dyn FnOnce(Link)>;
 
@@ -21,6 +24,8 @@ type Run = Box<dyn FnOnce(Link)>;
 pub(super) struct Runner {
     run: Rc<RefCell<Option<Run>>>,
     pub(super) diagram: DiagramNode,
+    /// The maxwait of each connection into the node that has none of its own.
+    pub(super) maxwait: Rc<Cell<Option<Time>>>,
 }
 
 impl Runner {
@@ -137,7 +142,26 @@ impl Assignment {
 /// A node that is built and not yet running.
 pub struct CreatedNode<N> {
     node: Rc<N>,
+    scheduler: Rc<NodeScheduler>,
     pub(super) runner: Runner,
+}
+
+impl<N> CreatedNode<N> {
+    /// Add a plugin to the node, such as a recorder. The node calls the hooks of its plugins
+    /// in the order in which they were added.
+    pub fn plugin(&self, plugin: impl Plugin + 'static) {
+        self.scheduler.plugins.borrow_mut().push(Box::new(plugin));
+    }
+
+    /// Wait for a sender no longer than this on the wall clock, on every connection into the
+    /// node that is not physical and has no maxwait of its own. A maxwait is zero or more.
+    ///
+    /// The `App` that created the node reads it at launch. It has no effect on a node of the
+    /// function `create_node`, whose connections come from the app that the node joins.
+    pub fn maxwait(self, maxwait: Time) -> Self {
+        self.runner.maxwait.set(Some(maxwait));
+        self
+    }
 }
 
 impl<N> Deref for CreatedNode<N> {
@@ -199,18 +223,23 @@ impl<N: 'static> CreatedNode<N> {
                 .triggers
                 .map(|fields| fields.iter().map(|field| position(field)).collect()),
         });
+        let name = short(std::any::type_name::<N>());
         let diagram = DiagramNode {
-            name: short(std::any::type_name::<N>()),
-            ports,
+            name: name.clone(),
+            ports: ports.clone(),
             tasks: shown.collect(),
         };
         let stopping = node.clone();
         *scheduler.shutdown_function.borrow_mut() = Some(Box::new(move || shutdown(&stopping)));
         let running = node.clone();
+        let node_scheduler = scheduler.clone();
         // Wire the node through the coordinator and run it until it finishes.
         let run = move |link: Link| {
-            for task in builder.internal_tasks {
-                runtime.spawn_internal(task);
+            if !scheduler.plugins.borrow().is_empty() {
+                start_plugins(&scheduler, &name, &link, &ports, &builder.any_ports);
+            }
+            for task in builder.system_tasks {
+                runtime.spawn_system_task(task);
             }
             let connected = connect_node(scheduler.clone(), link, builder.inputs, builder.outputs);
             // A node of an app that does not start has nothing to run.
@@ -222,12 +251,17 @@ impl<N: 'static> CreatedNode<N> {
                 .map(|task| (task.start)(running.clone()))
                 .collect();
             scheduler.run(frame_transfer, tasks);
+            for plugin in scheduler.plugins.borrow_mut().iter_mut() {
+                plugin.on_end();
+            }
         };
         Self {
             node,
+            scheduler: node_scheduler,
             runner: Runner {
                 run: Rc::new(RefCell::new(Some(Box::new(run)))),
                 diagram,
+                maxwait: Rc::default(),
             },
         }
     }
@@ -310,6 +344,7 @@ mod tests {
                 from: port(1),
                 to: port(2),
                 delay: Time::ZERO,
+                maxwait: None,
                 physical: false,
             }],
         };
@@ -421,7 +456,8 @@ mod tests {
             .take_while(|tick| *tick < shutdown)
             .collect();
         assert_eq!(received, ticks);
-        // The sink asked at 3ms for a shutdown 2ms after the latest node's timestamp.
+        // The sink asked at 3ms for a shutdown at 5ms. The source does not wait for the sink, so
+        // it can be past 5ms when the coordinator asks it, and the shutdown is then later.
         assert!(shutdown >= 5 * MS, "{shutdown}");
     }
 

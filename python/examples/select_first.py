@@ -4,7 +4,7 @@ from ticker import Ticker
 
 
 def show(port):
-    return "none" if port.value is None else f"{port.value} at {port.time}"
+    return "none" if port.value is None else f"{port.value} at {port.timestamp}"
 
 
 class Merge(Node):

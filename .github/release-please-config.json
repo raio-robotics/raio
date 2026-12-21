@@ -8,9 +8,20 @@
       "extra-files": [
         { "type": "generic", "path": "Cargo.toml" },
         { "type": "generic", "path": "core/Cargo.toml" },
+        { "type": "generic", "path": "record/Cargo.toml" },
+        { "type": "generic", "path": "record/python/pyproject.toml" },
+        { "type": "generic", "path": "telemetry/Cargo.toml" },
+        { "type": "generic", "path": "telemetry/python/pyproject.toml" },
         { "type": "toml", "path": "Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-rs')].version" },
         { "type": "toml", "path": "Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-py')].version" },
-        { "type": "toml", "path": "Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-macros')].version" }
+        { "type": "toml", "path": "Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-macros')].version" },
+        { "type": "toml", "path": "Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-record-rs')].version" },
+        { "type": "toml", "path": "Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-record-py')].version" },
+        { "type": "toml", "path": "telemetry/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-rs')].version" },
+        { "type": "toml", "path": "telemetry/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-macros')].version" },
+        { "type": "toml", "path": "telemetry/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-record-rs')].version" },
+        { "type": "toml", "path": "telemetry/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-telemetry-rs')].version" },
+        { "type": "toml", "path": "telemetry/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='raio-telemetry-py')].version" }
       ]
     }
   }

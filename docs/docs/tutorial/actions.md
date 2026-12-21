@@ -1,5 +1,5 @@
 ---
-sidebar_position: 6
+sidebar_position: 7
 ---
 
 # Actions
@@ -20,6 +20,8 @@ The task `forward` starts the thread and then reads the action like an input por
 <Rust>
 
 The task `forward` takes a **handle** of the action and moves it into the thread, then reads the action like an input port: **`wait()`** yields each value as it arrives. The thread calls **`handle.send`** for each reading. When the thread ends, the handle is dropped, which closes the action and ends the loop in `forward`.
+
+The value of an action is a `Payload` type, as the value of a port is: every type that implements serde's `Serialize` and `Deserialize` is one. It is serialized only for a [plugin](recording.md) of the node, such as a recorder. A `Result` is a `Payload` type only if its error is one, so a thread sends an error that cannot be serialized, such as `std::io::Error`, as its text: `handle.send(result.map_err(|error| error.to_string()))`.
 
 </Rust>
 
@@ -54,7 +56,7 @@ class Listener(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"received {self.inp.value} (physical: {raio.is_physical()})")
+        print(f"received {self.inp.value} at {raio.now()}")
 
 sensor, listener = Sensor(), Listener()
 raio.connect(sensor.out, listener.inp)
@@ -117,9 +119,9 @@ impl Listener {
     #[reaction(inp)]
     fn show(&self) {
         println!(
-            "received {} (physical: {})",
+            "received {} at {}",
             *self.inp.get().unwrap(),
-            self.node.is_physical()
+            self.node.now()
         );
     }
 }
@@ -139,9 +141,9 @@ fn main() {
 
 ```console
 $ python action.py
-received 0.1 (physical: True)
-received 0.2 (physical: True)
-received 0.3 (physical: True)
+received 0.1 at 100542863ns
+received 0.2 at 200631808ns
+received 0.3 at 300772995ns
 ```
 
 </Python>
@@ -149,23 +151,16 @@ received 0.3 (physical: True)
 
 ```console
 $ cargo run
-received 0.1 (physical: true)
-received 0.2 (physical: true)
-received 0.3 (physical: true)
+received 0.1 at 100314177ns
+received 0.2 at 200364872ns
+received 0.3 at 300438715ns
 ```
 
 </Rust>
 
-<Python>
+Each reading has the time of the wall clock at which it arrived at the action, a little more than `100ms` after the one before. `Listener` receives it at that same timestamp: the reading keeps its timestamp as it travels through the connection.
 
-**`raio.is_physical()`** is true at a timestamp that came from the wall clock. Here it is true in `Listener` as well: the reading keeps its timestamp as it travels through the connection.
-
-</Python>
-<Rust>
-
-**`node.is_physical()`** is true at a timestamp that came from the wall clock. Here it is true in `Listener` as well: the reading keeps its timestamp as it travels through the connection.
-
-</Rust>
+A receiver cannot know in advance that a value with a timestamp from the wall clock will arrive. Such a value can therefore be a [late value](maxwait.md#late-values), also on a connection without a maxwait: if its receiver is at or past that timestamp when the value arrives, the receiver handles it one microstep after its current timestamp, and the value keeps its own. `Listener` has no other events, so no reading is late here.
 
 The timestamps of physical events differ from one run to the next, because they depend on when each value arrived. Everything that follows from them is deterministic again: given the same readings at the same timestamps, the app behaves the same.
 
@@ -175,4 +170,4 @@ A task that reads an action ends only when the action is closed. A node whose ac
 
 ## Why a Thread
 
-A node runs its tasks and reactions on a single thread, and that thread must not block: a node that is silent for five seconds is treated as failed (see [Shutdown](shutdown.md)). Work that blocks, such as reading from a device, therefore belongs in a thread of its own that reports through an action.
+A node runs its tasks and reactions on a single thread, and that thread must not block: a node that is silent for five seconds is treated as failed (see [Shutdown](shutdown.md)). Work that blocks, such as reading from a device, therefore belongs in a thread of its own that reports through an action. Work whose result a task awaits, such as a request to a server, runs on a [worker thread](worker-threads.md).

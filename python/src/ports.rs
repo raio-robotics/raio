@@ -123,7 +123,7 @@ fn input_value(py: Python<'_>, index: usize) -> PyResult<Option<Py<PyAny>>> {
 
 /// The timestamp of the latest value of an input, or NEVER before the first one.
 #[pyfunction]
-fn input_time(index: usize) -> PyResult<PyTime> {
+fn input_timestamp(index: usize) -> PyResult<PyTime> {
     let running = running()?;
     let latest = running.input(index)?.latest();
     Ok(PyTime(
@@ -194,7 +194,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(output_set, module)?)?;
     module.add_function(wrap_pyfunction!(output_reset, module)?)?;
     module.add_function(wrap_pyfunction!(input_value, module)?)?;
-    module.add_function(wrap_pyfunction!(input_time, module)?)?;
+    module.add_function(wrap_pyfunction!(input_timestamp, module)?)?;
     module.add_function(wrap_pyfunction!(input_present, module)?)?;
     module.add_function(wrap_pyfunction!(input_closed, module)?)?;
     module.add_function(wrap_pyfunction!(input_wait, module)?)?;

@@ -15,6 +15,7 @@ use crate::transport::{Receiver, Sender, Transport};
 /// A node's connection to its coordinator, which the node opens by asking for its code.
 pub struct Link {
     pub(crate) node_id: NodeId,
+    pub(crate) coordinator_endpoint: String,
     /// The code the coordinator held for the node; a node written in Rust has none.
     pub code: Code,
     pub(super) sender: <TcpTransport as Transport>::Sender,
@@ -31,6 +32,7 @@ impl Link {
             let code = SERIALIZER.deserialize(&sender.call(&request).await);
             Self {
                 node_id,
+                coordinator_endpoint,
                 code,
                 sender,
                 receiver,
@@ -54,10 +56,21 @@ impl Link {
         } = self;
         let (to_coordinator, mut outgoing) = unbounded::<NodeMessage>();
         let requests = to_coordinator.clone();
-        *scheduler.shutdown_request.borrow_mut() = Some(Box::new(move |delay| {
-            let request = NodeMessage::RequestShutdown(delay);
+        let request_shutdown = move |timestamp, warns_if_later| {
+            let request = NodeMessage::RequestShutdown {
+                timestamp,
+                warns_if_later,
+            };
             requests.unbounded_send(request).unwrap();
-        }));
+        };
+        *scheduler.shutdown_request.borrow_mut() = Some(Box::new(request_shutdown));
+        // A node that a plugin shuts down keeps the timestamp that the plugin supplied: it asks
+        // for the shutdown of the app at that timestamp when it starts, offers it whichever
+        // timestamp the coordinator sends, and takes no other.
+        let supplied_timestamp = scheduler.supplied_shutdown_timestamp();
+        if let Some(timestamp) = supplied_timestamp {
+            scheduler.request_shutdown_at(timestamp, false);
+        }
         let heartbeats = to_coordinator.clone();
         Box::pin(async move {
             let send = async move {
@@ -74,12 +87,14 @@ impl Link {
             let receive = async move {
                 while let Some(bytes) = receiver.recv().await {
                     match SERIALIZER.deserialize(&bytes) {
-                        CoordinatorMessage::RequestNodeShutdown(delay) => {
-                            let offer = NodeMessage::ShutdownTime(scheduler.offer_shutdown(delay));
+                        CoordinatorMessage::RequestNodeShutdown(timestamp) => {
+                            let offer = supplied_timestamp
+                                .unwrap_or_else(|| scheduler.offer_shutdown(timestamp));
+                            let offer = NodeMessage::ShutdownTime(offer);
                             to_coordinator.unbounded_send(offer).unwrap();
                         }
                         CoordinatorMessage::Shutdown(timestamp) => {
-                            scheduler.shut_down_at(timestamp)
+                            scheduler.shut_down_at(supplied_timestamp.unwrap_or(timestamp))
                         }
                         CoordinatorMessage::ShutdownNow => scheduler.shut_down_now(),
                     }

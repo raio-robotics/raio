@@ -10,6 +10,13 @@ repos:
         types: [rust]
         pass_filenames: false
         stages: [pre-commit]
+      - id: cargo-fmt-telemetry
+        name: cargo fmt (raio_telemetry)
+        entry: cargo fmt --all --manifest-path telemetry/Cargo.toml
+        language: system
+        types: [rust]
+        pass_filenames: false
+        stages: [pre-commit]
       - id: prettier-docs
         name: prettier (docs)
         entry: npx --no --prefix docs prettier --write --ignore-path docs/.prettierignore
@@ -23,9 +30,31 @@ repos:
         types: [rust]
         pass_filenames: false
         stages: [pre-push]
+      - id: cargo-test-telemetry
+        name: cargo test (raio_telemetry)
+        entry: cargo test --manifest-path telemetry/Cargo.toml
+        language: system
+        types: [rust]
+        pass_filenames: false
+        stages: [pre-push]
       - id: pytest
         name: pytest
         entry: bash -c 'cd python && maturin develop --quiet && python -m pytest tests/ -q'
+        language: system
+        types_or: [rust, python]
+        pass_filenames: false
+        stages: [pre-push]
+      - id: pytest-record
+        name: pytest (raio_record)
+        entry: bash -c 'cd record/python && maturin develop --quiet && python -m pytest tests/ -q'
+        language: system
+        types_or: [rust, python]
+        pass_filenames: false
+        stages: [pre-push]
+      - id: pytest-telemetry
+        name: pytest (raio_telemetry)
+        entry: >-
+          bash -c 'cd telemetry/python && maturin develop --quiet && python -m pytest tests/ -q'
         language: system
         types_or: [rust, python]
         pass_filenames: false

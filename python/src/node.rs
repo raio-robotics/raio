@@ -36,7 +36,7 @@ thread_local! {
 pub(crate) fn running() -> PyResult<Rc<RunningNode>> {
     RUNNING
         .with_borrow(|running| running.clone())
-        .ok_or_else(|| PyRuntimeError::new_err("no raio node is running in this process"))
+        .ok_or_else(|| PyRuntimeError::new_err("no raio node is running on this thread"))
 }
 
 impl RunningNode {
@@ -80,12 +80,6 @@ fn physical_now() -> PyResult<PyTime> {
     Ok(PyTime(running()?.node.physical_now()))
 }
 
-/// True if the current timestamp was caused by an event from outside the node.
-#[pyfunction]
-fn is_physical() -> PyResult<bool> {
-    Ok(running()?.node.is_physical())
-}
-
 /// Wait for a logical duration and return the new timestamp.
 #[pyfunction]
 fn wait(duration: &PyTime) -> PyResult<Awaitable> {
@@ -101,14 +95,17 @@ fn wait(duration: &PyTime) -> PyResult<Awaitable> {
     }))
 }
 
-/// Ask every node of the app to shut down a microstep after the latest of their current timestamps.
+/// Ask every node of the app to shut down one microstep after the current timestamp of this
+/// node, or later if another node is at or past that timestamp when the coordinator asks it.
 #[pyfunction]
 fn request_shutdown() -> PyResult<()> {
     running()?.node.request_shutdown();
     Ok(())
 }
 
-/// Ask every node of the app to shut down `delay` after the latest of their current timestamps.
+/// Ask every node of the app to shut down `delay` after the current timestamp of this node, or
+/// later, with a warning on the standard error, if another node is at or past that timestamp
+/// when the coordinator asks it.
 #[pyfunction]
 fn request_shutdown_after(delay: &PyTime) -> PyResult<()> {
     let (running, delay) = (running()?, delay.0);
@@ -124,7 +121,6 @@ fn request_shutdown_after(delay: &PyTime) -> PyResult<()> {
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(now, module)?)?;
     module.add_function(wrap_pyfunction!(physical_now, module)?)?;
-    module.add_function(wrap_pyfunction!(is_physical, module)?)?;
     module.add_function(wrap_pyfunction!(wait, module)?)?;
     module.add_function(wrap_pyfunction!(request_shutdown, module)?)?;
     module.add_function(wrap_pyfunction!(request_shutdown_after, module)?)?;

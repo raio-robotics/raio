@@ -11,7 +11,7 @@ class Synchronizer(Node):
     def pair(self):
         if self.right.present:
             left, right = self.left.value, self.right.value
-            print(f"{raio.now()}: left {left} and right {right} at {self.left.time}")
+            print(f"{raio.now()}: left {left} and right {right} at {self.left.timestamp}")
 
 
 fast, slow, sync = Ticker(1 * S, 6), Ticker(1 * S, 3), Synchronizer()

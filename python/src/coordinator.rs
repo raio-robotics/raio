@@ -59,17 +59,26 @@ impl Coordinator {
     }
 }
 
-/// A connection as Python gives it: source node and port, target node and port, the delay, and
-/// whether it is physical.
-pub(crate) type PyConnection = (usize, usize, usize, usize, Py<PyTime>, bool);
+/// A connection as Python gives it: source node and port, target node and port, the delay, the
+/// maxwait if it has one, and whether it is physical.
+pub(crate) type PyConnection = (
+    usize,
+    usize,
+    usize,
+    usize,
+    Py<PyTime>,
+    Option<Py<PyTime>>,
+    bool,
+);
 
 pub(crate) fn connection(connection: PyConnection) -> Connection {
-    let (from_node, from_port, to_node, to_port, delay, physical) = connection;
+    let (from_node, from_port, to_node, to_port, delay, maxwait, physical) = connection;
     let port = |node_id, port_id| PortId { node_id, port_id };
     Connection {
         from: port(from_node, from_port),
         to: port(to_node, to_port),
         delay: delay.get().0,
+        maxwait: maxwait.map(|maxwait| maxwait.get().0),
         physical,
     }
 }

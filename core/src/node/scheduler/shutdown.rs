@@ -32,26 +32,27 @@ impl Stage {
     }
 }
 
-/// Carries a node's shutdown request and its delay to the coordinator.
-pub(super) type Request = Box<dyn Fn(Time)>;
+/// Carries a node's shutdown request to the coordinator: the timestamp that the node asks for,
+/// and whether the coordinator warns when the app shuts down later.
+pub(super) type Request = Box<dyn Fn(Time, bool)>;
 
 impl NodeScheduler {
-    /// Ask the coordinator to shut down every node `delay` after the latest of their current
-    /// timestamps.
-    pub(crate) fn request_shutdown(&self, delay: Time) {
+    /// Ask the coordinator to shut down every node at `timestamp`, and stay before it until the
+    /// coordinator names the timestamp of the shutdown.
+    pub(crate) fn request_shutdown_at(&self, timestamp: Time, warns_if_later: bool) {
         if self.shutdown.get() != Stage::Running {
             return; // A shutdown is already under way.
         }
-        // The node makes its own offer at once, so it does not run on past it.
-        self.offer_shutdown(delay);
+        self.shutdown.set(Stage::Held(timestamp));
         let request = self.shutdown_request.borrow();
-        request.as_ref().expect("the node has no coordinator")(delay);
+        request.as_ref().expect("the node has no coordinator")(timestamp, warns_if_later);
     }
 
-    /// Offer to shut down `delay` after the current timestamp, and stay before the offer until
-    /// told.
-    pub(crate) fn offer_shutdown(&self, delay: Time) -> Time {
-        let offer = self.now() + delay;
+    /// Offer the timestamp of a shutdown that a node asked for at `timestamp`, and stay before
+    /// the offer until told. A node that is at or past `timestamp` cannot shut down there, and
+    /// offers one microstep after its current timestamp.
+    pub(crate) fn offer_shutdown(&self, timestamp: Time) -> Time {
+        let offer = timestamp.max(self.now().next_microstep());
         self.shutdown.set(Stage::Held(offer));
         offer
     }
@@ -66,18 +67,31 @@ impl NodeScheduler {
         self.shutdown.set(Stage::At(timestamp));
     }
 
-    /// Shut down as soon as the current timestamp is complete, whatever the node has queued.
+    /// Shut down as soon as the current timestamp is complete, without handling what the node
+    /// has queued.
     pub(crate) fn shut_down_now(&self) {
         if self.shutdown.get() != Stage::Done {
             self.shutdown.set(Stage::Now);
         }
     }
 
+    /// Whether the app was interrupted or the node has shut down. The node handles no result
+    /// that arrives from then on.
+    pub(crate) fn is_interrupted_or_shut_down(&self) -> bool {
+        matches!(self.shutdown.get(), Stage::Now | Stage::Done)
+    }
+
     /// Move to the shutdown timestamp and finish there; no task runs at that timestamp or after it.
-    pub(super) fn finish_at(&self, timestamp: Time, physical: bool) {
+    pub(super) fn finish_at(&self, timestamp: Time, is_physical: bool) {
         self.now.set(timestamp);
         self.timestamp_complete.set(false);
-        self.physical.set(physical);
+        self.is_physical.set(is_physical);
+        self.notify_advance();
+        // The plugins know the shutdown that one of them supplied. A node that finished on its
+        // own shut down then, and calls no hook now.
+        if self.supplied_shutdown_timestamp() != Some(timestamp) {
+            self.call_plugins(|plugin| plugin.on_shutdown(timestamp));
+        }
         self.finish();
         self.shutdown.set(Stage::Done);
     }
@@ -85,6 +99,7 @@ impl NodeScheduler {
     /// Run the shutdown function if it has not run, send any unsent final frame with
     /// ENT = FOREVER, then close the output sinks.
     pub(super) fn finish(&self) {
+        self.has_finished.set(true);
         let function = self.shutdown_function.borrow_mut().take();
         if let Some(function) = function {
             function();
@@ -123,7 +138,7 @@ mod tests {
         let source = FixedSource::new(1 * S, true);
         scheduler.add_source(source.clone());
 
-        // The node offers its current timestamp plus the delay.
+        // The node is before the timestamp that was asked for, and offers it.
         assert_eq!(scheduler.offer_shutdown(2 * S), 2 * S);
         assert!(scheduler.try_advance());
         assert_eq!(scheduler.now(), 1 * S); // An event before the offered timestamp still runs.
@@ -146,6 +161,71 @@ mod tests {
     }
 
     #[test]
+    fn a_node_offers_the_timestamp_that_was_asked_for_until_it_has_reached_it() {
+        let scheduler = NodeScheduler::fast_forward();
+        let source = FixedSource::new(1 * S, true);
+        scheduler.add_source(source.clone());
+        // The node is asked at each of its timestamps for a shutdown at 3s.
+        for timestamp in [1 * S, 2 * S] {
+            assert_eq!(scheduler.offer_shutdown(3 * S), 3 * S);
+            assert!(scheduler.try_advance());
+            assert_eq!(scheduler.now(), timestamp);
+            source.ent.set(timestamp + 1 * S);
+            source.ready.set(Some(timestamp + 1 * S));
+        }
+        assert_eq!(scheduler.offer_shutdown(3 * S), 3 * S);
+
+        // A node that is at the timestamp, or past it, cannot shut down there: it offers one
+        // microstep after its current timestamp.
+        scheduler.shut_down_at(5 * S);
+        for timestamp in [3 * S, 4 * S] {
+            assert!(scheduler.try_advance());
+            assert_eq!(scheduler.now(), timestamp);
+            assert_eq!(scheduler.offer_shutdown(3 * S), timestamp.next_microstep());
+            scheduler.shut_down_at(5 * S);
+            source.ent.set(timestamp + 1 * S);
+            source.ready.set(Some(timestamp + 1 * S));
+        }
+    }
+
+    #[test]
+    fn a_node_that_asked_for_a_shutdown_stays_before_its_timestamp_and_offers_it_when_asked() {
+        let (_runtime, scheduler, _sink) = node_rig();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let sent_requests = requests.clone();
+        let request = move |timestamp, warns_if_later| {
+            sent_requests.borrow_mut().push((timestamp, warns_if_later))
+        };
+        *scheduler.shutdown_request.borrow_mut() = Some(Box::new(request));
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        let wait_ends = Rc::new(RefCell::new(Vec::new()));
+        let ended_waits = wait_ends.clone();
+        scheduler.spawn_user_task(async move {
+            node.wait(1 * MS).await;
+            node.request_shutdown_after(3 * MS);
+            node.request_shutdown_after(9 * MS); // One request is enough.
+            loop {
+                let wait_end = node.wait(1 * MS).await;
+                ended_waits.borrow_mut().push(wait_end);
+            }
+        });
+        scheduler.run_until_idle();
+        // The request names the timestamp of the call plus the delay.
+        assert_eq!(*requests.borrow(), [(4 * MS, true)]);
+        // The node has run on to its last timestamp before that one.
+        assert_eq!(*wait_ends.borrow(), [2 * MS, 3 * MS]);
+
+        // The question of the coordinator reaches the node two timestamps after its call.
+        assert_eq!(scheduler.offer_shutdown(4 * MS), 4 * MS);
+        scheduler.shut_down_at(4 * MS);
+        scheduler.run_until_idle();
+        assert_eq!(scheduler.now(), 4 * MS);
+        assert_eq!(*wait_ends.borrow(), [2 * MS, 3 * MS]);
+    }
+
+    #[test]
     fn a_node_that_finishes_on_its_own_runs_its_shutdown_function_at_its_last_timestamp() {
         let (_runtime, scheduler, sink) = node_rig();
         let node = Node {
@@ -162,7 +242,7 @@ mod tests {
         assert!(sink.closed.get());
 
         // A shutdown of the app that comes later does not run the function again.
-        scheduler.shut_down_at(scheduler.offer_shutdown(1 * MS));
+        scheduler.shut_down_at(scheduler.offer_shutdown(3 * MS));
         scheduler.run_until_idle();
         assert_eq!(scheduler.now(), 3 * MS);
         assert_eq!(*stopped.borrow(), vec![2 * MS]);
@@ -208,10 +288,10 @@ mod tests {
         let stopped = Rc::new(Cell::new(None));
         let (out, clock) = (stopped.clone(), scheduler.clone());
         *scheduler.shutdown_function.borrow_mut() = Some(Box::new(move || {
-            out.set(Some((clock.now(), clock.is_physical())));
+            out.set(Some((clock.now(), clock.is_physical.get())));
         }));
         let out = woke.clone();
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             node.wait(1 * S).await;
             out.set(true);
         });
@@ -231,29 +311,63 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_node_shuts_down_at_its_next_event_if_that_is_before_its_wall_clock() {
+        let scheduler = NodeScheduler::realtime(1 * S);
+        let sink = RecordingSink::new();
+        scheduler.add_sink(sink.clone());
+        // The node waits for a sender that may still send for 1ms, and so handles neither the
+        // value that it holds for 3ms nor its timer at 2ms.
+        scheduler.add_source(FixedSource::new(1 * MS, false));
+        scheduler.add_source(FixedSource::new(3 * MS, true));
+        let node = Node {
+            scheduler: scheduler.clone(),
+        };
+        let woke = Rc::new(Cell::new(false));
+        let stopped = Rc::new(Cell::new(None));
+        let (out, clock) = (stopped.clone(), scheduler.clone());
+        *scheduler.shutdown_function.borrow_mut() =
+            Some(Box::new(move || out.set(Some(clock.now()))));
+        let out = woke.clone();
+        scheduler.spawn_user_task(async move {
+            node.wait(2 * MS).await;
+            out.set(true);
+        });
+        scheduler.run_until_idle();
+        assert_eq!(scheduler.now(), Time::ZERO);
+
+        scheduler.shut_down_now();
+        scheduler.run_until_idle();
+        // The node shuts down at the timestamp of the timer, and the timer does not run.
+        assert_eq!(stopped.get(), Some(2 * MS));
+        assert_eq!(*sink.sent.borrow(), vec![(2 * MS, Time::FOREVER, true)]);
+        assert!(!woke.get());
+    }
+
+    #[test]
     fn a_node_in_a_shutdown_keeps_its_outputs_open_until_the_shutdown_timestamp() {
         let (_runtime, scheduler, sink) = node_rig();
         let requests = Rc::new(RefCell::new(Vec::new()));
         let sent = requests.clone();
-        *scheduler.shutdown_request.borrow_mut() =
-            Some(Box::new(move |delay| sent.borrow_mut().push(delay)));
+        let request =
+            move |timestamp, warns_if_later| sent.borrow_mut().push((timestamp, warns_if_later));
+        *scheduler.shutdown_request.borrow_mut() = Some(Box::new(request));
         let node = Node {
             scheduler: scheduler.clone(),
         };
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             node.wait(1 * MS).await;
             node.request_shutdown();
             node.request_shutdown_after(5 * MS); // One request is enough.
         });
         scheduler.run_until_idle();
-        // A request that names no delay asks for one microstep.
-        let delay = Time::ZERO.next_microstep();
-        assert_eq!(*requests.borrow(), vec![delay]);
+        // A request that names no delay asks for one microstep after the timestamp of the
+        // call, and for no warning if the app shuts down later.
+        let timestamp = (1 * MS).next_microstep();
+        assert_eq!(*requests.borrow(), [(timestamp, false)]);
         // The node's only task has finished, yet its outputs stay open.
         assert!(!sink.closed.get());
 
-        let timestamp = scheduler.offer_shutdown(delay);
-        assert_eq!(timestamp, (1 * MS).next_microstep());
+        assert_eq!(scheduler.offer_shutdown(timestamp), timestamp);
         scheduler.shut_down_at(timestamp);
         scheduler.run_until_idle();
         assert_eq!(scheduler.now(), timestamp);

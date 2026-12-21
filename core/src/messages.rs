@@ -55,6 +55,9 @@ pub struct Downstream {
 pub struct Upstream {
     /// The ENT that the input starts with, before its sender has promised anything.
     pub ent: Time,
+    /// How long the input's node waits on the wall clock for the sender before it handles a
+    /// timestamp without it; `None` is without limit.
+    pub maxwait: Option<Time>,
     /// The values of a physical connection get their timestamps from the receiver's clock.
     pub physical: bool,
 }
@@ -81,9 +84,14 @@ pub enum Reply {
 /// A message from a node to its coordinator, once the node has registered.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum NodeMessage {
-    /// Ask the coordinator to shut down every node at one timestamp, this long after their
-    /// current timestamps.
-    RequestShutdown(Time),
+    /// Ask the coordinator to shut down every node at one timestamp.
+    RequestShutdown {
+        /// The timestamp that the node asks for. The nodes shut down later if one of them is
+        /// at or past it when the coordinator asks.
+        timestamp: Time,
+        /// Whether the coordinator warns when the nodes shut down later.
+        warns_if_later: bool,
+    },
     /// The timestamp at which the node offers to shut down, in reply to `RequestNodeShutdown`.
     ShutdownTime(Time),
     /// The node still runs; a running node sends this every `HEARTBEAT_PERIOD`.
@@ -93,7 +101,8 @@ pub enum NodeMessage {
 /// A message from the coordinator to a node, once the node is wired.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum CoordinatorMessage {
-    /// Ask the node to offer its current timestamp plus this delay as its shutdown timestamp.
+    /// Ask the node to offer its shutdown timestamp: this timestamp, which a node asked for, if
+    /// the node is before it, and one microstep after its current timestamp otherwise.
     RequestNodeShutdown(Time),
     /// Shut down at this timestamp, the latest that any node offered.
     Shutdown(Time),
@@ -109,7 +118,7 @@ pub enum CoordinatorMessage {
 pub struct Frame {
     pub timestamp: Time,
     pub ent: Time,
-    /// A physical frame may get a later timestamp, which keeps it ahead of the receiver's clock.
+    /// The timestamp follows from a physical event, so no promise of the sender covered it.
     pub physical: bool,
     /// Encoded byte by byte unless the `serde_bytes` feature is on; the bytes sent are the same.
     #[cfg_attr(feature = "serde_bytes", serde(with = "serde_bytes"))]

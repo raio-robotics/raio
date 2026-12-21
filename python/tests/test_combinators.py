@@ -125,11 +125,11 @@ class Spawner(Node):
 
     @task
     async def main(self):
-        doubled = raio.spawn(self.double())
+        doubled = raio.spawn_internal(self.double())
         print("spawned", doubled.done(), raio.now())
         print("joined", await doubled, doubled.done(), raio.now())
         print("again", await doubled)
-        raio.spawn(self.late())
+        raio.spawn_internal(self.late())
 
     async def double(self):
         return 2 * (await self.a + 1)
@@ -152,7 +152,7 @@ def test_an_error_in_a_spawned_task_fails_the_app(capfd):
     class Faulty(Node):
         @task
         async def main(self):
-            await raio.spawn(self.fail())
+            await raio.spawn_internal(self.fail())
             print("never printed")
 
         async def fail(self):

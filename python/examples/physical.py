@@ -14,7 +14,7 @@ class Ping(Node):
             await raio.wait(1 * MS)
             self.out.set(count)
             count = await self.inp
-            print(f"ping got {count} (physical: {raio.is_physical()})")
+            print(f"ping got {count}")
 
 
 class Pong(Node):

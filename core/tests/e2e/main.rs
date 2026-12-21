@@ -1,8 +1,8 @@
 mod tests;
 
 use raio::app::{Assignment, Builder, InputPort, Ports, create_node, node, run_node_as};
-use raio::coordinator::{Connection, Failure, Graph, PortId, spawn};
-use raio::time::Time;
+use raio::coordinator::{self, Connection, CoordinatorHandle, Failure, Graph, PortId};
+use raio::time::{MS, NS, Time, US};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -10,6 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
+use std::thread::JoinHandle;
 
 /// The program that cargo built from an example. It is in the `examples` directory of the
 /// profile directory (`target/debug`), which is some levels above this test's own program.
@@ -150,10 +151,10 @@ fn action() {
     let stdout = run_example_with_input("action", "raio");
     assert_eq!(
         stdout,
-        "echo r (physical: true)\n\
-         echo a (physical: true)\n\
-         echo i (physical: true)\n\
-         echo o (physical: true)\n"
+        "echo r\n\
+         echo a\n\
+         echo i\n\
+         echo o\n"
     );
 }
 
@@ -161,11 +162,7 @@ fn action() {
 fn foreign() {
     let stdout = run_example("foreign");
     let (echoed, node_time) = stdout.rsplit_once("node time: ").unwrap();
-    assert_eq!(
-        echoed,
-        "start work at 1s (physical: false)\n\
-         got 42 (physical: true)\n"
-    );
+    assert_eq!(echoed, "start work at 1s\ngot 42\n");
     // The foreign future must resume after the task's previous logical timestamp.
     assert!(nanos(node_time.trim()) > 1_000_000_000, "{node_time}");
 }
@@ -203,12 +200,95 @@ fn ping_pong() {
 #[test]
 fn physical() {
     let stdout = run_example("physical");
-    // The loop has no delay, and every reply has a timestamp from the receiver's clock.
+    // The loop has no delay: Ping's clock gives every reply its timestamp.
+    assert_eq!(stdout, "ping got 1\nping got 2\nping got 3\n");
+}
+
+#[test]
+fn maxwait() {
+    let stdout = run_example("maxwait");
+    // The controller went on without the planner, whose two plans are late.
     assert_eq!(
         stdout,
-        "ping got 1 (physical: true)\n\
-         ping got 2 (physical: true)\n\
-         ping got 3 (physical: true)\n"
+        "control at 1ms\n\
+         control at 2ms\n\
+         control at 3ms\n\
+         received plan 1 of 1ms at (3ms, 1), late\n\
+         received plan 2 of 2ms at (3ms, 2), late\n"
+    );
+}
+
+#[test]
+fn maxwait_node() {
+    let stdout = run_example("maxwait_node");
+    // The controller waited for the fast planner and went on without the slow one.
+    assert_eq!(
+        stdout,
+        "control at 1ms\n\
+         received fast plan of 1ms, on time\n\
+         control at 2ms\n\
+         control at 3ms\n\
+         received slow plan of 1ms, late\n"
+    );
+}
+
+#[test]
+fn spawn() {
+    let stdout = run_example("spawn");
+    // The first path is for the timestamp of its call, 10ms, and the second for 50ms after it.
+    assert_eq!(
+        stdout,
+        "path to goal 1 at 10ms\n\
+         control at 40ms\n\
+         path to goal 2 at 60ms\n\
+         control at 80ms\n"
+    );
+}
+
+#[test]
+fn spawn_maxwait() {
+    let stdout = run_example("spawn_maxwait");
+    // The controller went on without the path, which is late.
+    assert_eq!(
+        stdout,
+        "control at 100ms\n\
+         control at 200ms\n\
+         control at 300ms\n\
+         path at (300ms, 1)\n"
+    );
+}
+
+#[test]
+fn spawn_physical() {
+    let stdout = run_example("spawn_physical");
+    let map_line = stdout
+        .strip_prefix("control at 100ms\ncontrol at 200ms\n")
+        .expect(&stdout);
+    // The map has the wall clock at its arrival as its timestamp, after the 250ms of the fetching.
+    let timestamp = map_line.strip_prefix("map at ").expect(&stdout);
+    // A timestamp prints in the largest unit that divides it, which is nanoseconds in most runs.
+    let (unit_count, unit) =
+        timestamp.split_at(timestamp.find(char::is_alphabetic).expect(&stdout));
+    let unit = match unit {
+        "ns\n" => NS,
+        "us\n" => US,
+        "ms\n" => MS,
+        _ => panic!("{stdout}"),
+    };
+    assert!(
+        unit_count.parse::<i64>().unwrap() * unit >= 250 * MS,
+        "{stdout}"
+    );
+}
+
+#[test]
+fn plugin() {
+    let stdout = run_example("plugin");
+    assert_eq!(
+        stdout,
+        "sink received \"hello\"\n\
+         sink received \"hello world\"\n\
+         input got 18 bytes\n"
     );
 }
 
@@ -234,6 +314,29 @@ fn shutdown() {
             "sink shut down at (4ms, 1)",
             "ticker shut down at (4ms, 1)",
         ]
+    );
+}
+
+#[test]
+fn late_shutdown() {
+    let output = Command::new(example("late_shutdown")).output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort(); // The two nodes print from their own processes.
+    assert_eq!(
+        lines,
+        [
+            "clock shut down at (50ms, 1)",
+            "planner shut down at (50ms, 1)",
+            "tick at 50ms",
+        ]
+    );
+    // The clock, node 2, was at 50ms when the planner asked for a shutdown at 21ms.
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "warning: the app shuts down at (50ms, 1) and not at 21ms as requested: node 2 was at \
+         or past 21ms when it was asked\n"
     );
 }
 
@@ -341,32 +444,41 @@ type Launched = (
     std::thread::Result<Vec<String>>,
 );
 
-/// Run the `node` example and an in-process collector, connected at the collector's `input` port.
-fn launch(input: usize) -> Launched {
-    let (from, to) = (
-        PortId {
-            node_id: 1,
-            port_id: 0,
-        },
-        PortId {
-            node_id: 2,
-            port_id: input,
-        },
-    );
-    let graph = Graph {
-        nodes: 2,
-        connections: vec![Connection {
-            from,
-            to,
-            delay: Time::ZERO,
-            physical: false,
-        }],
-    };
-    let (coordinator_endpoint, coordinator, _) = spawn(graph, HashMap::new());
-    let assign = |node_id| Assignment {
+/// A connection without options from an output to an input, each given as (node id, port id).
+fn connection(from: (usize, usize), to: (usize, usize)) -> Connection {
+    let port = |(node_id, port_id)| PortId { node_id, port_id };
+    Connection {
+        from: port(from),
+        to: port(to),
+        delay: Time::ZERO,
+        maxwait: None,
+        physical: false,
+    }
+}
+
+/// Start the coordinator of an app with this many nodes and these connections. Return its
+/// thread, its handle, and what gives the node with an id its assignment.
+fn coordinate(
+    nodes: usize,
+    connections: Vec<Connection>,
+) -> (
+    JoinHandle<Result<(), Failure>>,
+    CoordinatorHandle,
+    impl Fn(usize) -> Assignment,
+) {
+    let graph = Graph { nodes, connections };
+    let (coordinator_endpoint, coordinator, coordinator_handle) =
+        coordinator::spawn(graph, HashMap::new());
+    let assign = move |node_id| Assignment {
         node_id,
         coordinator_endpoint: coordinator_endpoint.clone(),
     };
+    (coordinator, coordinator_handle, assign)
+}
+
+/// Run the `node` example and an in-process collector, connected at the collector's `input` port.
+fn launch(input: usize) -> Launched {
+    let (coordinator, _, assign) = coordinate(2, vec![connection((1, 0), (2, input))]);
 
     let example = Command::new(example("node"))
         .arg("hello world")

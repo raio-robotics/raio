@@ -26,7 +26,7 @@ class Echo(Node):
 
     @reaction(inp)
     def echo(self):
-        print(f"echo {self.inp.value} (physical: {raio.is_physical()})")
+        print(f"echo {self.inp.value}")
 
 
 keyboard, echo = Keyboard(), Echo()

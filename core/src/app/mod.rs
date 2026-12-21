@@ -4,12 +4,14 @@
 mod action;
 mod builder;
 mod connection;
+mod external_task;
 mod interrupt;
 mod launch;
 mod port;
 mod reaction;
 mod run;
 mod setting;
+mod supply;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -22,6 +24,7 @@ use crate::time::Time;
 use crate::transport::{AnyTransport, Transport};
 pub use action::{Action, ActionHandle};
 pub use builder::{Builder, Field, OtherField, PortField, Ports};
+pub use external_task::{ExternalTask, spawn_refusal};
 pub use port::{InputPort, OutputPort};
 pub use raio_macros::{Ports, node};
 pub use reaction::{Trigger, next_event};
@@ -53,6 +56,7 @@ impl App {
             from: from.channel.setting.id,
             to: to.setting.id,
             delay: Time::ZERO,
+            maxwait: None,
             physical: false,
         });
         ConnectionOptions {
@@ -99,10 +103,22 @@ impl App {
                 let link = Link::open(assignment.node_id, &assignment.coordinator_endpoint);
                 self.nodes[assignment.node_id - 1].run(link)
             }
-            None => launch::launch(Graph {
-                nodes: self.nodes.len(),
-                connections: self.connections,
-            }),
+            None => launch::launch(self.graph()),
+        }
+    }
+
+    /// The app's graph. A connection without a maxwait of its own has the maxwait of the node
+    /// that it leads to; a physical connection takes none.
+    fn graph(self) -> Graph {
+        let mut connections = self.connections;
+        for connection in &mut connections {
+            if connection.maxwait.is_none() && !connection.physical {
+                connection.maxwait = self.nodes[connection.to.node_id - 1].maxwait.get();
+            }
+        }
+        Graph {
+            nodes: self.nodes.len(),
+            connections,
         }
     }
 }
@@ -121,8 +137,20 @@ impl<T> ConnectionOptions<'_, T> {
         self
     }
 
+    /// Wait for the sender no longer than this on the wall clock: the receiver handles a
+    /// timestamp once the sender can send nothing at or before it, or once the wall clock has
+    /// reached the timestamp plus this maxwait, which is zero or more.
+    ///
+    /// A value is late when the receiver is at or past the timestamp that the value was sent
+    /// for. The receiver handles it one microstep after its current timestamp, and the value
+    /// keeps its own timestamp.
+    pub fn maxwait(self, maxwait: Time) -> Self {
+        self.connection.maxwait = Some(maxwait);
+        self
+    }
+
     /// Give each value a timestamp from the receiver's clock when it arrives; the receiver never
-    /// waits for the sender. A physical connection takes no delay.
+    /// waits for the sender. A physical connection takes no delay and no maxwait.
     pub fn physical(self) -> Self {
         self.connection.physical = true;
         self
@@ -179,6 +207,7 @@ mod tests {
         assert_eq!(connection.from.to_string(), "port 0 of node 1");
         assert_eq!(connection.to.to_string(), "port 0 of node 2");
         assert_eq!(connection.delay, Time::ZERO);
+        assert_eq!(connection.maxwait, None);
         assert!(!connection.physical);
     }
 
@@ -254,6 +283,46 @@ mod tests {
         app.connect(&out, &other).delay(10 * MS);
         assert_eq!(app.connections.len(), 2);
         assert_eq!(app.connections[1].delay, 10 * MS);
+    }
+
+    #[test]
+    fn a_connection_has_the_maxwait_and_the_delay_it_was_given() {
+        let (mut app, out, input) = pair();
+        app.connect(&out, &input).maxwait(5 * MS).delay(10 * MS);
+        assert_eq!(app.connections[0].maxwait, Some(5 * MS));
+        assert_eq!(app.connections[0].delay, 10 * MS);
+    }
+
+    #[test]
+    fn a_connection_without_a_maxwait_takes_that_of_the_node_it_leads_to() {
+        let (mut app, out, input) = pair();
+        let input = input.maxwait(5 * MS);
+        app.connect(&out, &input);
+        assert_eq!(app.graph().connections[0].maxwait, Some(5 * MS));
+    }
+
+    #[test]
+    fn a_connection_with_a_maxwait_keeps_it_when_its_node_has_another() {
+        let (mut app, out, input) = pair();
+        let input = input.maxwait(5 * MS);
+        app.connect(&out, &input).maxwait(Time::ZERO);
+        assert_eq!(app.graph().connections[0].maxwait, Some(Time::ZERO));
+    }
+
+    #[test]
+    fn a_connection_does_not_take_the_maxwait_of_the_node_it_comes_from() {
+        let (mut app, out, input) = pair();
+        let out = out.maxwait(5 * MS);
+        app.connect(&out, &input);
+        assert_eq!(app.graph().connections[0].maxwait, None);
+    }
+
+    #[test]
+    fn a_physical_connection_does_not_take_the_maxwait_of_its_node() {
+        let (mut app, out, input) = pair();
+        let input = input.maxwait(5 * MS);
+        app.connect(&out, &input).physical();
+        assert_eq!(app.graph().connections[0].maxwait, None);
     }
 
     #[test]

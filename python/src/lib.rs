@@ -1,11 +1,13 @@
 //! The Rust half of raio's Python binding. Python describes a node and its tasks; this crate
-//! runs them on raio-rs: each task's coroutine is driven as a raio task, with no asyncio.
+//! runs them on raio-rs: each task's coroutine runs as a raio task, with no asyncio, and a
+//! spawned coroutine runs on a worker thread, in an asyncio event loop.
 
 mod awaitable;
 mod combine;
 mod coordinator;
 mod diagram;
 mod node;
+mod plugin;
 mod ports;
 mod run;
 mod serializer;
@@ -23,6 +25,7 @@ fn core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     combine::register(module)?;
     ports::register(module)?;
     node::register(module)?;
+    plugin::register(module)?;
     task::register(module)?;
     run::register(module)?;
     diagram::register(module)?;

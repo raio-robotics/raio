@@ -314,9 +314,13 @@ received plan at 51ms
 
 The control loop now keeps its rate, with a lag of a fraction of a millisecond, while the planner is still working. The price is that the plan arrives `50ms` later in logical time, at `51ms`.
 
+## Maxwait
+
+A connection may have a **maxwait**: the longest that the receiver waits for the sender, on the wall clock. The receiver then goes on without a slow sender, and a value that arrives after that is a late value. [Maxwait](maxwait.md) shows both, and the maxwait of a node.
+
 ## Loops
 
-Connections may form a loop, in which a node's output finds its way back to one of its own inputs. A loop needs a delay somewhere in it.
+Connections may form a loop, in which a node's output finds its way back to one of its own inputs. A loop should have a delay somewhere in it.
 
 Below, `Ping` sends a count, and `Pong` adds one and replies at the same timestamp. The reply travels over the connection from `Pong` back to `Ping`, which has a delay of `10ms`.
 
@@ -450,22 +454,22 @@ Each round of the loop takes exactly the delay, so the replies arrive at `11ms`,
 
 :::note
 
-In a loop without a delay, each node waits for the other before it handles a timestamp, and the app makes no progress.
+In a loop without a delay, each node waits for the other before it handles a timestamp, and the app makes no progress. A maxwait on one of the loop's connections lets such a loop make progress too, but every value that arrives over that connection is late.
 
 :::
 
 ## Physical Connections
 
-A **physical connection** gives each value a timestamp from the receiver's own clock at the moment the value arrives. The receiver never waits for the sender, so a loop that contains a physical connection needs no delay. A physical connection takes no delay of its own: an app that gives it one does not start.
+A **physical connection** gives each value a timestamp from the receiver's own clock at the moment the value arrives. The receiver never waits for the sender, so a loop that contains a physical connection needs no delay. A physical connection takes no delay and no maxwait of its own: an app that gives it either does not start.
 
 <Python>
 
-The app below is the loop above with **`physical=True`** in place of the delay. `Ping` also prints whether each reply arrived at a timestamp that came from the wall clock.
+The app below is the loop above with **`physical=True`** in place of the delay. `Ping` prints **`raio.now()`** for each reply, the timestamp at which the reply arrived.
 
 </Python>
 <Rust>
 
-The app below is the loop above with **`.physical()`** in place of the delay. `Ping` also prints whether each reply arrived at a timestamp that came from the wall clock.
+The app below is the loop above with **`.physical()`** in place of the delay. `Ping` prints **`node.now()`** for each reply, the timestamp at which the reply arrived.
 
 </Rust>
 
@@ -488,7 +492,7 @@ class Ping(Node):
             await raio.wait(1 * MS)
             self.out.set(count)
             count = await self.inp
-            print(f"ping got {count} (physical: {raio.is_physical()})")
+            print(f"ping got {count} at {raio.now()}")
 
 class Pong(Node):
     inp = InputPort[int]()
@@ -536,7 +540,7 @@ impl Ping {
             self.out.set(count);
             let (reply, _) = self.inp.wait().await.unwrap();
             count = *reply;
-            println!("ping got {count} (physical: {})", self.node.is_physical());
+            println!("ping got {count} at {}", self.node.now());
         }
     }
 }
@@ -578,9 +582,9 @@ fn main() {
 
 ```console
 $ python physical.py
-ping got 1 (physical: True)
-ping got 2 (physical: True)
-ping got 3 (physical: True)
+ping got 1 at 1404437ns
+ping got 2 at 2700087ns
+ping got 3 at 3889625ns
 ```
 
 </Python>
@@ -588,22 +592,13 @@ ping got 3 (physical: True)
 
 ```console
 $ cargo run
-ping got 1 (physical: true)
-ping got 2 (physical: true)
-ping got 3 (physical: true)
+ping got 1 at 1133732ns
+ping got 2 at 2214789ns
+ping got 3 at 3285689ns
 ```
 
 </Rust>
 
-<Python>
+The timestamp of each reply is the time of `Ping`'s clock when the reply arrived, so it differs from one run to the next.
 
-**`raio.is_physical()`** is true at a timestamp that came from the wall clock. Because the timestamp of each reply depends on when it arrived, it differs from one run to the next.
-
-</Python>
-<Rust>
-
-**`node.is_physical()`** is true at a timestamp that came from the wall clock. Because the timestamp of each reply depends on when it arrived, it differs from one run to the next.
-
-</Rust>
-
-The three kinds of connection trade determinism against waiting. See [Consistency and Availability](../concepts/consistency-and-availability.md) for how to choose.
+A delay, a maxwait and a physical connection each trade determinism against waiting. See [Consistency and Availability](../concepts/consistency-and-availability.md) for how to choose.

@@ -54,7 +54,7 @@ mod tests {
         let runs = Runs::default();
 
         let (node, out, clock) = (merge.clone(), runs.clone(), scheduler.clone());
-        scheduler.spawn(async move {
+        scheduler.spawn_user_task(async move {
             while next_event(vec![node.left.trigger(), node.right.trigger()]).await {
                 let (left, right) = (node.left.get(), node.right.get());
                 let values = (left.map(|value| *value), right.map(|value| *value));
@@ -69,12 +69,12 @@ mod tests {
     fn a_reaction_runs_once_per_timestamp_at_which_any_port_has_a_value() {
         let (scheduler, merge, runs) = react();
         let (left, right) = (&merge.left.channel, &merge.right.channel);
-        left.push(1 * MS, 1);
-        left.push(2 * MS, 2);
-        right.push(2 * MS, 20);
-        right.push(3 * MS, 30);
-        left.close();
-        right.close();
+        left.push(1 * MS, 1, false);
+        left.push(2 * MS, 2, false);
+        right.push(2 * MS, 20, false);
+        right.push(3 * MS, 30, false);
+        left.close(0, &scheduler);
+        right.close(1, &scheduler);
         scheduler.run_until_idle();
         assert_eq!(
             *runs.borrow(),
@@ -89,9 +89,9 @@ mod tests {
     #[test]
     fn a_port_that_closed_does_not_hide_the_value_of_another() {
         let (scheduler, merge, runs) = react();
-        // The closed port and the value are found by the same poll of the reaction.
-        merge.left.channel.close();
-        merge.right.channel.push(NS, 7);
+        // The closing and the value have one timestamp, so one poll of the reaction finds both.
+        merge.left.channel.close_at(NS, true);
+        merge.right.channel.push(NS, 7, false);
         merge.right.channel.update_remote_ent(1 * MS);
         scheduler.run_until_idle();
         assert_eq!(*runs.borrow(), [(NS, None, Some(7))]);

@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::Rc;
+use std::time::Instant;
 
 use super::{EventSink, EventSource, NodeScheduler};
 use crate::node::ExecutionMode;
@@ -10,6 +11,7 @@ use crate::time::Time;
 pub(super) struct FixedSource {
     pub(super) ent: Cell<Time>,           // The source's logical ENT promise.
     pub(super) ready: Cell<Option<Time>>, // The next event available for delivery.
+    pub(super) maxwait: Cell<Option<Time>>,
     physical: bool,
 }
 impl FixedSource {
@@ -17,6 +19,7 @@ impl FixedSource {
         Rc::new(Self {
             ent: Cell::new(ent),
             ready: Cell::new(ready.then_some(ent)),
+            maxwait: Cell::new(None),
             physical: false,
         })
     }
@@ -25,6 +28,7 @@ impl FixedSource {
         Rc::new(Self {
             ent: Cell::new(Time::FOREVER),
             ready: Cell::new(Some(timestamp)),
+            maxwait: Cell::new(None),
             physical: true,
         })
     }
@@ -35,6 +39,16 @@ impl EventSource for FixedSource {
     }
     fn next_event_timestamp(&self) -> Option<Time> {
         self.ready.get()
+    }
+    fn earliest_arrival(&self) -> Time {
+        // A source that holds its next event has a sender that promised a later timestamp.
+        match self.ready.get() {
+            Some(_) => Time::FOREVER,
+            None => self.ent.get(),
+        }
+    }
+    fn maxwait_at(&self, _timestamp: Time) -> Option<Time> {
+        self.maxwait.get()
     }
     fn wake_wakers(&self, _time: Time) -> bool {
         self.physical // This test source only reports the event's physical flag.
@@ -83,10 +97,23 @@ impl NodeScheduler {
         scheduler
     }
 
+    /// Create a scheduler that waits for the wall clock, which has reached `physical_now`.
+    pub(crate) fn realtime(physical_now: Time) -> Rc<Self> {
+        let scheduler = Rc::new(Self::new(Rc::new(Runtime::new())));
+        scheduler.set_physical_now(physical_now);
+        scheduler
+    }
+
+    /// Move the wall clock of this node to `physical_now`.
+    pub(crate) fn set_physical_now(&self, physical_now: Time) {
+        self.start_time
+            .set(Instant::now() - physical_now.duration());
+    }
+
     /// Complete this timestamp, then advance if event ordering and wall-clock pacing allow it.
     pub(crate) fn try_advance(&self) -> bool {
         self.send_frame(|| self.ent());
-        self.advance_if_due(self.next_safe_timestamp())
+        self.advance_if_due(self.next_timestamp())
     }
 
     /// Run one user task with no frame-transfer work.

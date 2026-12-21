@@ -57,13 +57,13 @@ impl<T> Action<T> {
         self.channel.latest()
     }
 
-    /// True once the action has closed and delivered every value.
+    /// True once the action has closed: the node has handled every value, and after them the
+    /// closing, which has a timestamp of its own.
     pub fn closed(&self) -> bool {
-        self.channel.drained()
+        self.channel.closed.get()
     }
 
-    /// Wait for a value after this call's timestamp; return `None` when the action closes and
-    /// drains.
+    /// Wait for a value after this call's timestamp; return `None` once the action has closed.
     pub fn wait(&self) -> impl Future<Output = Option<(Ref<'_, T>, Time)>> + Unpin {
         self.channel.wait(self.scheduler.now())
     }
@@ -114,8 +114,8 @@ mod tests {
     fn values_arrive_physically_in_send_order_until_the_last_handle_drops() {
         let (runtime, scheduler, mut builder) = rig();
         let action = Rc::new(builder.action::<i64>());
-        for task in std::mem::take(&mut builder.internal_tasks) {
-            runtime.spawn_internal(task);
+        for task in std::mem::take(&mut builder.system_tasks) {
+            runtime.spawn_system_task(task);
         }
         // Actions produce no logical events, so they do not limit ENT.
         assert_eq!(scheduler.ent(), Time::FOREVER);
@@ -134,7 +134,7 @@ mod tests {
         scheduler.run_user(async move {
             while let Some((value, timestamp)) = task_action.wait().await {
                 out.borrow_mut()
-                    .push((*value, timestamp, task_scheduler.is_physical()));
+                    .push((*value, timestamp, task_scheduler.is_physical.get()));
                 assert_eq!(task_scheduler.ent(), Time::FOREVER);
             }
         });

@@ -9,6 +9,7 @@ mod svg;
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::coordinator::Connection;
@@ -52,7 +53,7 @@ pub struct DiagramTask {
     pub triggers: Option<Vec<usize>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum PortKind {
     Input,
     Output,
@@ -257,6 +258,7 @@ pub(crate) mod tests {
             from: end(from),
             to: end(to),
             delay,
+            maxwait: None,
             physical: false,
         }
     }

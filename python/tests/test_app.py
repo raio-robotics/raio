@@ -47,9 +47,9 @@ class Reader(Node):
 
     @task
     async def read(self):
-        assert self.inp.value is None and self.inp.time == Time.NEVER
+        assert self.inp.value is None and self.inp.timestamp == Time.NEVER
         first = await self.inp
-        print(f"first {first}, value {self.inp.value}, time {self.inp.time}")
+        print(f"first {first}, value {self.inp.value}, timestamp {self.inp.timestamp}")
         print(f"present {self.inp.present}, closed {self.inp.closed}")
         await raio.wait(500 * raio.US)
         print(f"later: value {self.inp.value}, present {self.inp.present}")
@@ -67,7 +67,7 @@ def test_an_input_keeps_its_latest_value_and_raises_closed_at_its_end(capfd):
     raio.connect(ticker.out, reader.inp)
     raio.run(ticker, reader)
     assert capfd.readouterr().out.splitlines() == [
-        "first 0, value 0, time 1ms",
+        "first 0, value 0, timestamp 1ms",
         "present True, closed False",
         "later: value 0, present False",
         "second 1 at 2ms",

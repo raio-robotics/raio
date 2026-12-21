@@ -24,7 +24,7 @@ class Sink(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"sink got {self.inp.value} at {self.inp.time}")
+        print(f"sink got {self.inp.value} at {self.inp.timestamp}")
 
 
 ticker, worker, sink = Ticker(1 * S, 2), Worker(), Sink()

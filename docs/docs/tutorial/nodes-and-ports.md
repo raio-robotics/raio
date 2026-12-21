@@ -34,7 +34,7 @@ class Listener(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"{self.inp.value} at {self.inp.time}")
+        print(f"{self.inp.value} at {self.inp.timestamp}")
 
 greeter, listener = Greeter("raio"), Listener()
 raio.connect(greeter.out, listener.inp)
@@ -87,8 +87,8 @@ impl Listener {
 
     #[reaction(inp)]
     fn show(&self) {
-        let (value, time) = self.inp.latest().unwrap();
-        println!("{} at {}", *value, time);
+        let (value, timestamp) = self.inp.latest().unwrap();
+        println!("{} at {}", *value, timestamp);
     }
 }
 
@@ -205,7 +205,7 @@ class Listener(Node):
 
     @reaction(inp)
     def show(self):
-        print(f"received '{self.inp.value}' at {self.inp.time}")
+        print(f"received '{self.inp.value}' at {self.inp.timestamp}")
 
 sender, listener = Sender(), Listener()
 raio.connect(sender.out, listener.inp)
@@ -266,8 +266,8 @@ impl Listener {
 
     #[reaction(inp)]
     fn show(&self) {
-        let (value, time) = self.inp.latest().unwrap();
-        println!("received '{}' at {}", *value, time);
+        let (value, timestamp) = self.inp.latest().unwrap();
+        println!("received '{}' at {}", *value, timestamp);
     }
 }
 
@@ -347,7 +347,7 @@ An app starts at timestamp zero, and a node cannot set an output at that timesta
 
 <Python>
 
-A node reads an input with **`inp.value`**, the latest value received, and **`inp.time`**, the timestamp of that value. Before the first value arrives, `inp.value` is `None`.
+A node reads an input with **`inp.value`**, the latest value received, and **`inp.timestamp`**, the timestamp of that value. Before the first value arrives, `inp.value` is `None`.
 
 An input keeps its latest value. Reading it does not use it up, and it stays until the next value replaces it.
 

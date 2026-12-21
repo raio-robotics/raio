@@ -48,8 +48,8 @@ impl Sink {
 
     #[task]
     async fn start(&self) {
-        while let Some((value, time)) = self.input.wait().await {
-            println!("sink got {} at {}", *value, time);
+        while let Some((value, timestamp)) = self.input.wait().await {
+            println!("sink got {} at {}", *value, timestamp);
         }
     }
 

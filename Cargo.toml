@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "core/macros", "python"]
+members = ["core", "core/macros", "python", "record", "record/python"]
 # Builds only where ROS 2 is installed; see ros2-bridge/Cargo.toml.
 exclude = ["ros2-bridge"]
 default-members = ["core"]

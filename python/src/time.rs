@@ -73,11 +73,7 @@ impl PyTime {
     #[new]
     #[pyo3(signature = (nanos = 0, microstep = 0))]
     fn new(nanos: i64, microstep: u32) -> Self {
-        let mut time = Time::new(nanos);
-        for _ in 0..microstep {
-            time = time.next_microstep();
-        }
-        PyTime(time)
+        PyTime(Time::with_microstep(nanos, microstep))
     }
 
     #[classattr]

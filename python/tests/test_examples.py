@@ -1,13 +1,16 @@
 import concurrent.futures
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import raio
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
-NAMES = ["action", "hello", "join", "mixed", "physical", "ping_pong", "reaction"]
-NAMES += ["same_timestamp", "select_first", "serializer", "shutdown", "sync"]
+NAMES = ["action", "hello", "join", "late_shutdown", "maxwait", "maxwait_node", "mixed", "physical"]
+NAMES += ["ping_pong", "plugin", "reaction", "same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
+NAMES += ["spawn_maxwait", "spawn_physical"]
 
 
 def run_example(name):
@@ -32,7 +35,7 @@ def printed(finished, name):
 
 
 def test_action(finished):
-    assert printed(finished, "action") == [f"echo {key} (physical: True)" for key in "raio"]
+    assert printed(finished, "action") == [f"echo {key}" for key in "raio"]
 
 
 def test_hello(finished):
@@ -46,6 +49,41 @@ def test_join(finished):
     )
 
 
+def test_late_shutdown(finished):
+    assert sorted(printed(finished, "late_shutdown")) == [
+        "clock shut down at (50ms, 1)",
+        "planner shut down at (50ms, 1)",
+        "tick at 50ms",
+    ]
+    # The clock, node 2, was at 50ms when the planner asked for a shutdown at 21ms.
+    assert finished["late_shutdown"].stderr == (
+        "warning: the app shuts down at (50ms, 1) and not at 21ms as requested: "
+        "node 2 was at or past 21ms when it was asked\n"
+    )
+
+
+def test_maxwait(finished):
+    # The controller went on without the planner, whose two plans are late.
+    assert printed(finished, "maxwait") == [
+        "control at 1ms",
+        "control at 2ms",
+        "control at 3ms",
+        "received plan 1 of 1ms at (3ms, 1), late",
+        "received plan 2 of 2ms at (3ms, 2), late",
+    ]
+
+
+def test_maxwait_node(finished):
+    # The controller waited for the fast planner and went on without the slow one.
+    assert printed(finished, "maxwait_node") == [
+        "control at 1ms",
+        "received fast plan of 1ms, on time",
+        "control at 2ms",
+        "control at 3ms",
+        "received slow plan of 1ms, late",
+    ]
+
+
 def test_mixed(finished):
     assert printed(finished, "mixed") == [
         "{'name': 'celsius', 'value': 205.0} at 1ms",
@@ -54,13 +92,21 @@ def test_mixed(finished):
 
 
 def test_physical(finished):
-    # The loop has no delay, and every reply has a timestamp from the receiver's clock.
-    assert printed(finished, "physical") == [f"ping got {i} (physical: True)" for i in (1, 2, 3)]
+    # The loop has no delay: Ping's clock gives every reply its timestamp.
+    assert printed(finished, "physical") == [f"ping got {i}" for i in (1, 2, 3)]
 
 
 def test_ping_pong(finished):
     # Each trip around the loop takes the delay of the connection back.
     assert printed(finished, "ping_pong") == [f"ping got {i} at {i}1ms" for i in (1, 2, 3)]
+
+
+def test_plugin(finished):
+    assert printed(finished, "plugin") == [
+        "sink received 'hello'",
+        "sink received 'hello world'",
+        "inp got 46 bytes",
+    ]
 
 
 def test_reaction(finished):
@@ -102,6 +148,37 @@ def test_shutdown(finished):
         "sink shut down at (4ms, 1)",
         "ticker shut down at (4ms, 1)",
     ]
+
+
+def test_spawn(finished):
+    # The first path is for the timestamp of its call, 10ms, and the second for 50ms after it.
+    assert printed(finished, "spawn") == [
+        "path to goal 1 at 10ms",
+        "control at 40ms",
+        "path to goal 2 at 60ms",
+        "control at 80ms",
+    ]
+
+
+def test_spawn_maxwait(finished):
+    # The controller went on without the path, which is late.
+    assert printed(finished, "spawn_maxwait") == [
+        "control at 100ms",
+        "control at 200ms",
+        "control at 300ms",
+        "path at (300ms, 1)",
+    ]
+
+
+def test_spawn_physical(finished):
+    *control_lines, map_line = printed(finished, "spawn_physical")
+    assert control_lines == ["control at 100ms", "control at 200ms"]
+    # The map has the wall clock at its arrival as its timestamp, after the 250ms of the fetching.
+    # A timestamp prints in the largest unit that divides it, which is nanoseconds in most runs.
+    map_line_match = re.fullmatch(r"map at (\d+)(ns|us|ms)", map_line)
+    assert map_line_match, map_line
+    unit_count, unit = map_line_match.groups()
+    assert int(unit_count) * getattr(raio, unit.upper()) >= 250 * raio.MS, map_line
 
 
 def test_sync(finished):
