@@ -23,7 +23,9 @@ impl Planner {
         self.node.wait(1 * MS).await;
         // The planner is busy for much longer than the maxwait of its connection.
         thread::sleep(Duration::from_millis(400));
-        self.out.set("plan".to_string());
+        self.out.set("plan 1".to_string());
+        self.node.wait(1 * MS).await;
+        self.out.set("plan 2".to_string());
     }
 }
 

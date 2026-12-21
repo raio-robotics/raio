@@ -1,5 +1,6 @@
 //! Show the lag of two nodes in the Rerun viewer: start the viewer with `rerun`, then run the
-//! example. It takes the address of a viewer on another machine as its argument.
+//! example. It reads the address of a viewer on another machine from the environment variable
+//! `EXAMPLE_VIEWER`.
 
 use raio::app::{App, Builder, InputPort, Node, OutputPort, Ports, node};
 use raio::time::MS;
@@ -60,13 +61,9 @@ impl Detector {
 }
 
 fn main() {
-    // The launcher starts this program again for each node, with flags of its own after the
-    // arguments: without an address, the first argument of a node's process is such a flag.
-    let viewer_address = std::env::args().nth(1);
-    let viewer_address = viewer_address.filter(|argument| !argument.starts_with("--"));
-    let telemetry = || match &viewer_address {
-        Some(viewer_address) => Telemetry::new().viewer(viewer_address),
-        None => Telemetry::new(),
+    let telemetry = || match std::env::var("EXAMPLE_VIEWER") {
+        Ok(viewer_address) => Telemetry::new().viewer(viewer_address),
+        Err(_) => Telemetry::new(),
     };
     let mut app = App::new();
     let camera = app.create_node(Camera::new);

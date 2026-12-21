@@ -12,7 +12,9 @@ class Planner(Node):
         await raio.wait(1 * MS)
         # The planner is busy for much longer than the maxwait of its connection.
         time.sleep(0.4)
-        self.out.set("plan")
+        self.out.set("plan 1")
+        await raio.wait(1 * MS)
+        self.out.set("plan 2")
 
 
 class Controller(Node):

@@ -1,7 +1,8 @@
 """Show the lag of two nodes in the Rerun viewer: start the viewer with `rerun`, then run the
-example. It takes the address of a viewer on another machine as its argument."""
+example. It reads the address of a viewer on another machine from the environment variable
+`EXAMPLE_VIEWER`."""
 
-import sys
+import os
 import time
 
 import raio
@@ -36,7 +37,8 @@ class Detector(Node):
 
 
 def telemetry():
-    return Telemetry(viewer=sys.argv[1]) if len(sys.argv) > 1 else Telemetry()
+    viewer_address = os.environ.get("EXAMPLE_VIEWER")
+    return Telemetry() if viewer_address is None else Telemetry(viewer=viewer_address)
 
 
 camera, detector = Camera(), Detector()

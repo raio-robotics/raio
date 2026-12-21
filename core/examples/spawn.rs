@@ -24,19 +24,21 @@ impl Controller {
 
     #[task]
     async fn plan(&self) {
-        for goal in 1..=2 {
-            // The path is for 50ms after the call, however long the planning takes.
-            let planning = self.node.spawn(async move { plan_path(goal) });
-            let path = planning.return_after(50 * MS).await;
-            println!("{path} at {}", self.node.now());
-        }
+        self.node.wait(10 * MS).await;
+        // The path is for the timestamp of the call, and the node waits there for it.
+        let path = self.node.spawn(async { plan_path(1) }).await;
+        println!("{path} at {}", self.node.now());
+        // The path is for 50ms after the call, however long the planning takes.
+        let planning = self.node.spawn(async { plan_path(2) });
+        let path = planning.return_after(50 * MS).await;
+        println!("{path} at {}", self.node.now());
     }
 
     #[task]
     async fn control(&self) {
-        // The planning runs on a worker thread, so this task runs at each of its timestamps.
-        for _ in 0..4 {
-            println!("control at {}", self.node.wait(30 * MS).await);
+        // The node handles 40ms without the second path, which is for 60ms.
+        for _ in 0..2 {
+            println!("control at {}", self.node.wait(40 * MS).await);
         }
     }
 }

@@ -13,16 +13,19 @@ async def plan_path(goal: int) -> str:
 class Controller(Node):
     @task
     async def plan(self):
-        for goal in (1, 2):
-            # The path is for 50ms after the call, however long the planning takes.
-            path = await raio.spawn(plan_path(goal), return_after=50 * MS)
-            print(f"{path} at {raio.now()}")
+        await raio.wait(10 * MS)
+        # The path is for the timestamp of the call, and the node waits there for it.
+        path = await raio.spawn(plan_path(1))
+        print(f"{path} at {raio.now()}")
+        # The path is for 50ms after the call, however long the planning takes.
+        path = await raio.spawn(plan_path(2), return_after=50 * MS)
+        print(f"{path} at {raio.now()}")
 
     @task
     async def control(self):
-        # The planning runs on a worker thread, so this task runs at each of its timestamps.
-        for _ in range(4):
-            print(f"control at {await raio.wait(30 * MS)}")
+        # The node handles 40ms without the second path, which is for 60ms.
+        for _ in range(2):
+            print(f"control at {await raio.wait(40 * MS)}")
 
 
 raio.run(Controller())

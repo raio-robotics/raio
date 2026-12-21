@@ -16,7 +16,9 @@ A plugin implements the hooks that it uses, as methods with the same names in bo
 
 In Rust, a plugin implements the trait `raio::plugin::Plugin`:
 
-```rust title="core/examples/plugin.rs" {12-27,79}
+```rust title="core/examples/plugin.rs" {14-29,81}
+//! A plugin that counts the bytes that arrive on each input port of its node.
+
 use raio::app::{App, Builder, InputPort, Node, OutputPort, Ports, node};
 use raio::plugin::{Plugin, PluginNode};
 use raio::time::{MS, Time};
@@ -109,7 +111,9 @@ input got 18 bytes
 
 In Python, a plugin is a subclass of `raio.Plugin`:
 
-```python title="python/examples/plugin.py" {5-15,38}
+```python title="python/examples/plugin.py" {7-17,40}
+"""A plugin that counts the bytes that arrive on each input port of its node."""
+
 import raio
 from raio import MS, InputPort, Node, OutputPort, Plugin, reaction, task
 
@@ -207,7 +211,7 @@ The `PluginNode` of `on_start` has these fields beside `ports`:
 | `coordinator_endpoint` | The address of the coordinator of the app, as in `127.0.0.1:41753`. Every node of one run has the same, also a Rust node in a Python app, and two apps that run at the same time on one machine have different ones. |
 | `is_fast_forward` | Whether the node runs in fast-forward mode. In Rust the mode is that of the node, and in Python that of the app. |
 
-`Telemetry` names the line of its node with `name` and `node_id`. The coordinator and the connections carry nothing for a plugin, so `coordinator_endpoint` is what the processes of one run have in common: `Telemetry` names the recording in the viewer with it, and the nodes of the run appear together.
+`Telemetry` names the line of its node with `name` and `node_id`. The coordinator and the connections carry nothing for a plugin, so `coordinator_endpoint` is what the processes of one run have in common: `Telemetry` names the recording in the viewer with it, and the nodes of the run appear together. The system picks the port of the coordinator anew for each run, and a run that gets the port of an earlier run that the viewer still has continues the recording of that run: the viewer then draws both runs in one plot.
 
 ## The Advance Hook
 
@@ -218,6 +222,10 @@ A node calls `on_advance` each time it moves to a later timestamp, before it han
 A plugin gets this hook by implementing it, as it gets every other hook. A node with a plugin reads its wall clock once for each timestamp that it moves to, also when none of its plugins implements the hook: this took a node 80 nanoseconds at a timestamp in a measurement. A node without a plugin does not read it.
 
 In Python, the call of an empty `on_advance` took a node another 180 nanoseconds, so the binding calls only a plugin whose class overrides `on_advance`. A `Recorder` does not, and a `Telemetry` does: also in fast-forward mode and when no viewer answers, where its `on_advance` does nothing.
+
+The `on_advance` of a `Telemetry` leaves the timestamp and the wall clock to a thread of the plugin, which sends what it has to the viewer every 20 milliseconds. In a measurement, this took a node 0.7 microseconds at each timestamp in Python and 0.2 microseconds in Rust. At most 4096 values wait for the thread. A value that finds as many waiting is dropped, so a node that measures faster than the thread sends has gaps in its line.
+
+A viewer that still runs but takes no values, such as one that hangs, does not make the node wait. The values first wait in the memory of the node's process, up to a limit, and are dropped from then on. In a measurement at 100 values a second, the process grew by 16 MiB a minute for 12 minutes, by 187 MiB in all, and then stopped growing.
 
 ## Supplying Events
 
@@ -406,3 +414,7 @@ A recording of `raio_record` starts with the line `raio recording 1`, which name
 The recorder writes each record from the bytes that its hook gets, without a copy of the value, and gives the record to the operating system before the hook returns. The file therefore holds each event before the node handles it. A record is shorter than 4 GiB: a longer one stops the node, as a write that fails does.
 
 The file has no end mark: a recording ends where the node ended or was killed. A node that is killed while it writes a record leaves a part of the record at the end of the file, and a replayer reads the file up to that record. A record that is whole and cannot be decoded stops the replayed node at its start, with a message. A change of the records changes the version in the first line, and a replayer refuses a file with another first line. `record/tests/replay/recording.rs` compares a recording with its bytes, so that a change of a type of the core cannot change the records unnoticed.
+
+The recorder writes on the thread of the node, so a large value delays the node. In a measurement with 30 values a second, a node handled a value of 1 MiB about 1 ms after its timestamp in Python and about 0.6 ms after it in Rust, and a value of 4 MiB about 3 ms after it in both. Without a `Recorder` it handled both a few microseconds after their timestamps.
+
+A replayer reads the whole file before the node starts, and holds it in memory until the node ends. In a measurement in Python, the replay of a recording of 240 MiB took 507 MiB of memory. In Rust, the replay of a recording of 256 MiB took 270 MiB of memory and started 0.8 s later.

@@ -7,6 +7,9 @@ target/
 # Benchmark
 benchmark/results/
 
+# Recordings of raio_record, which its examples write to the current directory
+*.recording
+
 # Python
 **/__pycache__/
 **/.pytest_cache/

@@ -1,13 +1,16 @@
 import concurrent.futures
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import raio
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 NAMES = ["action", "hello", "join", "late_shutdown", "maxwait", "maxwait_node", "mixed", "physical"]
 NAMES += ["ping_pong", "plugin", "reaction", "same_timestamp", "select_first", "serializer", "shutdown", "spawn", "sync"]
+NAMES += ["spawn_maxwait", "spawn_physical"]
 
 
 def run_example(name):
@@ -60,12 +63,13 @@ def test_late_shutdown(finished):
 
 
 def test_maxwait(finished):
-    # The controller went on without the planner, whose plan for 1ms is late.
+    # The controller went on without the planner, whose two plans are late.
     assert printed(finished, "maxwait") == [
         "control at 1ms",
         "control at 2ms",
         "control at 3ms",
-        "received plan of 1ms at (3ms, 1), late",
+        "received plan 1 of 1ms at (3ms, 1), late",
+        "received plan 2 of 2ms at (3ms, 2), late",
     ]
 
 
@@ -147,15 +151,34 @@ def test_shutdown(finished):
 
 
 def test_spawn(finished):
-    # Each path is for 50ms after the call, and `control` runs every 30ms meanwhile.
+    # The first path is for the timestamp of its call, 10ms, and the second for 50ms after it.
     assert printed(finished, "spawn") == [
-        "control at 30ms",
-        "path to goal 1 at 50ms",
-        "control at 60ms",
-        "control at 90ms",
-        "path to goal 2 at 100ms",
-        "control at 120ms",
+        "path to goal 1 at 10ms",
+        "control at 40ms",
+        "path to goal 2 at 60ms",
+        "control at 80ms",
     ]
+
+
+def test_spawn_maxwait(finished):
+    # The controller went on without the path, which is late.
+    assert printed(finished, "spawn_maxwait") == [
+        "control at 100ms",
+        "control at 200ms",
+        "control at 300ms",
+        "path at (300ms, 1)",
+    ]
+
+
+def test_spawn_physical(finished):
+    *control_lines, map_line = printed(finished, "spawn_physical")
+    assert control_lines == ["control at 100ms", "control at 200ms"]
+    # The map has the wall clock at its arrival as its timestamp, after the 250ms of the fetching.
+    # A timestamp prints in the largest unit that divides it, which is nanoseconds in most runs.
+    map_line_match = re.fullmatch(r"map at (\d+)(ns|us|ms)", map_line)
+    assert map_line_match, map_line
+    unit_count, unit = map_line_match.groups()
+    assert int(unit_count) * getattr(raio, unit.upper()) >= 250 * raio.MS, map_line
 
 
 def test_sync(finished):

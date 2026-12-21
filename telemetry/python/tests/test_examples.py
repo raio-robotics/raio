@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -9,8 +10,9 @@ EXAMPLE = Path(__file__).parent.parent / "examples" / "telemetry.py"
 
 
 def test_telemetry(viewer):
-    command = [sys.executable, str(EXAMPLE), viewer.address]
-    example = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    command = [sys.executable, str(EXAMPLE)]
+    environment = {**os.environ, "EXAMPLE_VIEWER": viewer.address}
+    example = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
     assert example.returncode == 0, example.stderr
     assert example.stderr == ""
     assert example.stdout.splitlines() == [

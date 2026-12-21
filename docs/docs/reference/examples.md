@@ -22,9 +22,11 @@ Run one with `python python/examples/<name>.py` from the repository.
 | [`same_timestamp.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/same_timestamp.py) | A node that receives values and also sends one of its own. |
 | [`action.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/action.py) | Keyboard input from a thread, through an action. |
 | [`ping_pong.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/ping_pong.py) | A loop of connections with a delay. |
-| [`maxwait.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/maxwait.py) | A receiver that goes on without a slow sender, and the late value that follows. |
+| [`maxwait.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/maxwait.py) | A receiver that goes on without a slow sender, and the late values that follow. |
 | [`maxwait_node.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/maxwait_node.py) | A node whose maxwait limits the wait for each of its senders. |
 | [`spawn.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/spawn.py) | A coroutine on a worker thread, whose result has a set timestamp. |
+| [`spawn_maxwait.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/spawn_maxwait.py) | A node that goes on without the result of a slow coroutine, and the late result that follows. |
+| [`spawn_physical.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/spawn_physical.py) | A result with the wall clock at its arrival as its timestamp. |
 | [`physical.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/physical.py) | A loop closed by a physical connection. |
 | [`serializer.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/serializer.py) | A connection with its own serializer. |
 | [`shutdown.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/shutdown.py) | Shutting down every node at one timestamp. |
@@ -34,11 +36,12 @@ Run one with `python python/examples/<name>.py` from the repository.
 | [`mixed.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/mixed.py) | A Rust node between two Python nodes. |
 | [`plugin.py`](https://github.com/raio-robotics/raio/blob/main/python/examples/plugin.py) | A plugin that counts the bytes that arrive at a node. |
 
-The example of `raio_record` is in the directory of that package. Run it with `python record/python/examples/record.py record`, then with `replay` in place of `record`.
+The examples of `raio_record` are in the directory of that package. Run one with `python record/python/examples/<name>.py record`, then with `replay` in place of `record`.
 
 | Example | Shows |
 |---|---|
 | [`record.py`](https://github.com/raio-robotics/raio/blob/main/record/python/examples/record.py) | Recording a node, and replaying it. |
+| [`record_spawn.py`](https://github.com/raio-robotics/raio/blob/main/record/python/examples/record_spawn.py) | Replaying a node that spawns work, without running the work again. |
 
 The example of `raio_telemetry` is in the directory of that package. Start the Rerun viewer with `rerun`, then run the example with `python telemetry/python/examples/telemetry.py`.
 
@@ -64,9 +67,11 @@ Run one with `cargo run --example <name>`.
 | [`action.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/action.rs) | Input from a thread, through an action. |
 | [`foreign.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/foreign.rs) | Awaiting a future of another runtime. |
 | [`ping_pong.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/ping_pong.rs) | A loop of connections with a delay. |
-| [`maxwait.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/maxwait.rs) | A receiver that goes on without a slow sender, and the late value that follows. |
+| [`maxwait.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/maxwait.rs) | A receiver that goes on without a slow sender, and the late values that follow. |
 | [`maxwait_node.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/maxwait_node.rs) | A node whose maxwait limits the wait for each of its senders. |
 | [`spawn.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/spawn.rs) | A computation on a worker thread, whose result has a set timestamp. |
+| [`spawn_maxwait.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/spawn_maxwait.rs) | A node that goes on without the result of a slow computation, and the late result that follows. |
+| [`spawn_physical.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/spawn_physical.rs) | A result with the wall clock at its arrival as its timestamp. |
 | [`physical.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/physical.rs) | A loop closed by a physical connection. |
 | [`serializer.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/serializer.rs) | A connection with its own serializer. |
 | [`shutdown.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/shutdown.rs) | Shutting down every node at one timestamp. |
@@ -79,11 +84,12 @@ Run one with `cargo run --example <name>`.
 | [`scale.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/scale.rs) | A node for a mixed Rust and Python app. |
 | [`plugin.rs`](https://github.com/raio-robotics/raio/blob/main/core/examples/plugin.rs) | A plugin that counts the bytes that arrive at a node. |
 
-The example of `raio_record` is in the crate `raio-record-rs`. Run it with `cargo run -p raio-record-rs --example record -- record`, then with `replay` in place of `record`.
+The examples of `raio_record` are in the crate `raio-record-rs`. Run one with `cargo run -p raio-record-rs --example <name> -- record`, then with `replay` in place of `record`.
 
 | Example | Shows |
 |---|---|
 | [`record.rs`](https://github.com/raio-robotics/raio/blob/main/record/examples/record.rs) | Recording a node, and replaying it. |
+| [`record_spawn.rs`](https://github.com/raio-robotics/raio/blob/main/record/examples/record_spawn.rs) | Replaying a node that spawns work, without running the work again. |
 
 The example of `raio_telemetry` is in the crate `raio-telemetry-rs`. Start the Rerun viewer with `rerun`, then run the example with `cargo run --manifest-path telemetry/Cargo.toml --example telemetry`: the crate is in a Cargo workspace of its own.
 

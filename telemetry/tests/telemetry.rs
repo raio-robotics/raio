@@ -270,7 +270,7 @@ fn run_example(viewer_address: &str) -> (String, Vec<String>) {
     let (error_receiver, error_sender) = UnixDatagram::pair().unwrap();
     let end_sender = error_sender.try_clone().unwrap();
     example
-        .arg(viewer_address)
+        .env("EXAMPLE_VIEWER", viewer_address)
         .stderr(OwnedFd::from(error_sender));
     // Read while the example runs: the socket holds a few hundred unread writes, and a panic
     // with a full backtrace makes more.

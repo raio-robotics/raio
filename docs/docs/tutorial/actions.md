@@ -1,5 +1,5 @@
 ---
-sidebar_position: 6
+sidebar_position: 7
 ---
 
 # Actions
@@ -160,7 +160,7 @@ received 0.3 at 300438715ns
 
 Each reading has the time of the wall clock at which it arrived at the action, a little more than `100ms` after the one before. `Listener` receives it at that same timestamp: the reading keeps its timestamp as it travels through the connection.
 
-A receiver cannot know in advance that a value with a timestamp from the wall clock will arrive. Such a value can therefore be a [late value](connections.md#maxwait), also on a connection without a maxwait: if its receiver is at or past that timestamp when the value arrives, the receiver handles it one microstep after its current timestamp, and the value keeps its own. `Listener` has no other events, so no reading is late here.
+A receiver cannot know in advance that a value with a timestamp from the wall clock will arrive. Such a value can therefore be a [late value](maxwait.md#late-values), also on a connection without a maxwait: if its receiver is at or past that timestamp when the value arrives, the receiver handles it one microstep after its current timestamp, and the value keeps its own. `Listener` has no other events, so no reading is late here.
 
 The timestamps of physical events differ from one run to the next, because they depend on when each value arrived. Everything that follows from them is deterministic again: given the same readings at the same timestamps, the app behaves the same.
 

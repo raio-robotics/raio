@@ -2,7 +2,7 @@ mod tests;
 
 use raio::app::{Assignment, Builder, InputPort, Ports, create_node, node, run_node_as};
 use raio::coordinator::{self, Connection, CoordinatorHandle, Failure, Graph, PortId};
-use raio::time::Time;
+use raio::time::{MS, NS, Time, US};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -207,13 +207,14 @@ fn physical() {
 #[test]
 fn maxwait() {
     let stdout = run_example("maxwait");
-    // The controller went on without the planner, whose plan for 1ms is late.
+    // The controller went on without the planner, whose two plans are late.
     assert_eq!(
         stdout,
         "control at 1ms\n\
          control at 2ms\n\
          control at 3ms\n\
-         received plan of 1ms at (3ms, 1), late\n"
+         received plan 1 of 1ms at (3ms, 1), late\n\
+         received plan 2 of 2ms at (3ms, 2), late\n"
     );
 }
 
@@ -234,15 +235,49 @@ fn maxwait_node() {
 #[test]
 fn spawn() {
     let stdout = run_example("spawn");
-    // Each path is for 50ms after the call, and `control` runs every 30ms meanwhile.
+    // The first path is for the timestamp of its call, 10ms, and the second for 50ms after it.
     assert_eq!(
         stdout,
-        "control at 30ms\n\
-         path to goal 1 at 50ms\n\
-         control at 60ms\n\
-         control at 90ms\n\
-         path to goal 2 at 100ms\n\
-         control at 120ms\n"
+        "path to goal 1 at 10ms\n\
+         control at 40ms\n\
+         path to goal 2 at 60ms\n\
+         control at 80ms\n"
+    );
+}
+
+#[test]
+fn spawn_maxwait() {
+    let stdout = run_example("spawn_maxwait");
+    // The controller went on without the path, which is late.
+    assert_eq!(
+        stdout,
+        "control at 100ms\n\
+         control at 200ms\n\
+         control at 300ms\n\
+         path at (300ms, 1)\n"
+    );
+}
+
+#[test]
+fn spawn_physical() {
+    let stdout = run_example("spawn_physical");
+    let map_line = stdout
+        .strip_prefix("control at 100ms\ncontrol at 200ms\n")
+        .expect(&stdout);
+    // The map has the wall clock at its arrival as its timestamp, after the 250ms of the fetching.
+    let timestamp = map_line.strip_prefix("map at ").expect(&stdout);
+    // A timestamp prints in the largest unit that divides it, which is nanoseconds in most runs.
+    let (unit_count, unit) =
+        timestamp.split_at(timestamp.find(char::is_alphabetic).expect(&stdout));
+    let unit = match unit {
+        "ns\n" => NS,
+        "us\n" => US,
+        "ms\n" => MS,
+        _ => panic!("{stdout}"),
+    };
+    assert!(
+        unit_count.parse::<i64>().unwrap() * unit >= 250 * MS,
+        "{stdout}"
     );
 }
 
