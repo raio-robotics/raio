@@ -1,0 +1,49 @@
+# A workspace of its own, with a lock file of its own: raio's workspace does not contain Rerun.
+[workspace]
+resolver = "3"
+members = ["python"]
+
+[workspace.package]
+version = "0.2.0" # x-release-please-version
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/raio-robotics/raio"
+
+[package]
+name = "raio-telemetry-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shows the lag of each raio node as a live plot in the Rerun viewer"
+readme = "../README.md"
+keywords = ["raio", "telemetry", "rerun", "realtime", "robotics"]
+categories = ["asynchronous", "development-tools::debugging", "visualization"]
+
+[lib]
+name = "raio_telemetry"
+
+[dependencies]
+raio-rs = {path = "../core", version = "0.2.0"} # x-release-please-version
+# The client of the Rerun viewer, without the viewer and without Rerun's other features. The
+# viewer has to have this version: `docs/docs/tutorial/telemetry.md` installs it with
+# `rerun-sdk==0.47.0`, which changes with this line.
+rerun = {version = "0.47.0", default-features = false, features = ["sdk"]}
+
+[dev-dependencies]
+raio-record-rs = {path = "../record"}
+# The test viewer receives with Rerun's server and reads the messages of its channel.
+re_log_channel = "0.47.0"
+rerun = {version = "0.47.0", default-features = false, features = ["sdk", "server"]}
+tokio = {version = "1", features = ["rt-multi-thread"]}
+
+# The dependencies, raio among them, are built without debug information, which takes the build
+# folder from several GB to about 2 GB, here and in the cache of CI. The code of the plugin
+# keeps its own.
+[profile.dev.package."*"]
+debug = false
+
+# The program that stands in for the viewer in the tests of both languages.
+[[example]]
+name = "test_viewer"
+path = "tests/support/test_viewer.rs"

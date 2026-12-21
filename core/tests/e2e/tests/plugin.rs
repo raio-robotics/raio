@@ -518,6 +518,141 @@ fn a_node_that_finishes_on_its_own_does_not_call_the_shutdown_hook() {
     );
 }
 
+/// Logs what its node is at its start, each timestamp that the node moves to with whether the
+/// wall clock of the node has reached it, and the shutdown.
+struct AdvanceLog(Log);
+
+impl Plugin for AdvanceLog {
+    fn on_start(&mut self, node: &mut PluginNode) {
+        let mode = match node.is_fast_forward {
+            true => "fast-forward mode",
+            false => "real time",
+        };
+        let (name, node_id) = (&node.name, node.node_id);
+        let coordinator_endpoint = &node.coordinator_endpoint;
+        let start = format!("plugin: {name} {node_id} of {coordinator_endpoint} in {mode}");
+        self.0.borrow_mut().push(start);
+    }
+
+    fn on_advance(&mut self, timestamp: Time, wall_clock: Time) {
+        let direction = match wall_clock >= timestamp {
+            true => "behind",
+            false => "ahead",
+        };
+        let advance = format!("plugin: on_advance({timestamp}), {direction}");
+        self.0.borrow_mut().push(advance);
+    }
+
+    fn on_shutdown(&mut self, timestamp: Time) {
+        let shutdown = format!("plugin: on_shutdown({timestamp})");
+        self.0.borrow_mut().push(shutdown);
+    }
+}
+
+/// Logs two steps, one each `period`, and then asks the app to shut down if it is to.
+#[derive(Ports)]
+struct Stepper {
+    node: Node,
+    period: Time,
+    requests_shutdown: bool,
+    log: Log,
+}
+
+#[node]
+impl Stepper {
+    #[task]
+    async fn start(&self) {
+        for step in 1..=2 {
+            let timestamp = self.node.wait(self.period).await;
+            let line = format!("node: step {step} at {timestamp}");
+            self.log.borrow_mut().push(line);
+        }
+        if self.requests_shutdown {
+            self.node.request_shutdown();
+        }
+    }
+
+    #[shutdown]
+    fn shutdown(&self) {
+        let shutdown = format!("node: shut down at {}", self.node.now());
+        self.log.borrow_mut().push(shutdown);
+    }
+}
+
+/// Run two steppers with an `AdvanceLog` as the nodes of an app, the first with a period of a
+/// millisecond and the second in fast-forward mode. Return the address of the coordinator and
+/// both logs.
+fn run_steppers(fast_forward_period: Time, requests_shutdown: bool) -> (String, [Vec<String>; 2]) {
+    let (coordinator, _, assign) = coordinate(2, Vec::new());
+    let coordinator_endpoint = assign(1).coordinator_endpoint;
+    let run = |node_id, period, execution_mode| {
+        run_logged(assign(node_id), move |log| {
+            let stepper = create_node(|builder: &mut Builder| {
+                builder.execution_mode(execution_mode);
+                Stepper {
+                    node: builder.node(),
+                    period,
+                    requests_shutdown,
+                    log: log.clone(),
+                }
+            });
+            stepper.plugin(AdvanceLog(log));
+            stepper
+        })
+    };
+    let steppers = [
+        run(1, 1 * MS, ExecutionMode::Realtime),
+        run(2, fast_forward_period, ExecutionMode::FastForward),
+    ];
+    let logs = steppers.map(|stepper| stepper.join().unwrap());
+    assert_eq!(coordinator.join().unwrap(), Ok(()));
+    (coordinator_endpoint, logs)
+}
+
+#[test]
+fn a_plugin_gets_each_timestamp_that_its_node_moves_to_before_the_node_handles_it() {
+    let (coordinator_endpoint, [log, _]) = run_steppers(1 * HOUR, false);
+    assert_eq!(
+        log,
+        [
+            &format!("plugin: Stepper 1 of {coordinator_endpoint} in real time"),
+            "plugin: on_advance(1ms), behind",
+            "node: step 1 at 1ms",
+            "plugin: on_advance(2ms), behind",
+            "node: step 2 at 2ms",
+            // A node that finishes on its own does not move to another timestamp.
+            "node: shut down at 2ms",
+        ]
+    );
+}
+
+#[test]
+fn a_plugin_gets_the_timestamp_of_the_shutdown_as_the_last_that_its_node_moves_to() {
+    let (_, [log, _]) = run_steppers(1 * MS, true);
+    let last_lines = [
+        "plugin: on_advance((2ms, 1)), behind",
+        "plugin: on_shutdown((2ms, 1))",
+        "node: shut down at (2ms, 1)",
+    ];
+    assert_eq!(log[log.len() - 3..], last_lines);
+}
+
+#[test]
+fn a_plugin_of_a_node_in_fast_forward_mode_gets_timestamps_that_are_ahead_of_the_wall_clock() {
+    let (coordinator_endpoint, [_, log]) = run_steppers(1 * HOUR, false);
+    assert_eq!(
+        log,
+        [
+            &format!("plugin: Stepper 2 of {coordinator_endpoint} in fast-forward mode"),
+            "plugin: on_advance(1h), ahead",
+            "node: step 1 at 1h",
+            "plugin: on_advance(2h), ahead",
+            "node: step 2 at 2h",
+            "node: shut down at 2h",
+        ]
+    );
+}
+
 /// A value whose serializer fails, as a value that no plugin reads never meets one.
 #[derive(Clone)]
 struct Opaque;

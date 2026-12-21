@@ -1,5 +1,6 @@
 import os
 import pickle
+import re
 import signal
 import subprocess
 import sys
@@ -296,6 +297,79 @@ def test_a_node_that_finishes_on_its_own_does_not_call_the_shutdown_hook(capfd):
         "plugin: on_start()",
         "node: shut down at 3ms",
         "plugin: on_end()",
+    ]
+
+
+class AdvanceLog(Plugin):
+    """Prints what its node is at its start, and each timestamp that the node moves to with
+    whether the wall clock of the node has reached it."""
+
+    def on_start(self, node):
+        mode = "fast-forward mode" if node.is_fast_forward else "real time"
+        print(f"plugin: {node.name} {node.node_id} in {mode}")
+
+    def on_advance(self, timestamp, wall_clock):
+        direction = "behind" if wall_clock >= timestamp else "ahead"
+        print(f"plugin: on_advance({timestamp}), {direction}")
+
+
+def test_a_plugin_gets_each_timestamp_that_its_node_moves_to_before_the_node_handles_it(capfd):
+    stopper = Stopper(stops=True)
+    stopper.plugin(AdvanceLog())
+    raio.run(stopper)
+    # The shutdown timestamp is the last that the node moves to.
+    assert capfd.readouterr().out.splitlines() == [
+        "plugin: Stopper 1 in real time",
+        "plugin: on_advance(3ms), behind",
+        "plugin: on_advance((3ms, 1)), behind",
+        "node: shut down at (3ms, 1)",
+    ]
+
+
+def test_a_plugin_of_an_app_in_fast_forward_mode_gets_timestamps_that_are_ahead_of_the_wall_clock(
+    capfd,
+):
+    ticker = Ticker(1 * HOUR, 2)
+    ticker.plugin(AdvanceLog())
+    raio.run(Stopper(stops=False), ticker, fast_forward=True)
+    lines = capfd.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("plugin: ")] == [
+        "plugin: Ticker 2 in fast-forward mode",
+        "plugin: on_advance(1h), ahead",
+        "plugin: on_advance(2h), ahead",
+    ]
+
+
+def test_the_plugins_of_the_nodes_of_one_run_get_the_same_address_of_the_coordinator(capfd):
+    class CoordinatorAddress(Plugin):
+        def on_start(self, node):
+            print(node.coordinator_endpoint)
+
+    stoppers = [Stopper(stops=False), Stopper(stops=False)]
+    for stopper in stoppers:
+        stopper.plugin(CoordinatorAddress())
+    raio.run(*stoppers)
+    first, second = (line for line in capfd.readouterr().out.splitlines() if "node: " not in line)
+    assert first == second and re.fullmatch(r"127\.0\.0\.1:\d+", first), first
+
+
+def test_a_node_calls_into_python_at_a_timestamp_only_for_a_class_that_overrides_on_advance(capfd):
+    class LookupLog(Plugin):
+        """Prints each hook that the node looks up on it."""
+
+        def __getattribute__(self, name):
+            if name.startswith("on_"):
+                print(f"plugin: lookup of {name}")
+            return super().__getattribute__(name)
+
+    stopper = Stopper(stops=False)
+    stopper.plugin(LookupLog())
+    raio.run(stopper)
+    # The node moves to 3ms, and looks up no `on_advance` there.
+    assert capfd.readouterr().out.splitlines() == [
+        "plugin: lookup of on_start",
+        "node: shut down at 3ms",
+        "plugin: lookup of on_end",
     ]
 
 

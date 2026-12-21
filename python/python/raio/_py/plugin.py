@@ -48,6 +48,13 @@ class Plugin:
         port resume there, and the port is closed from then on.
         """
 
+    def on_advance(self, timestamp: Time, wall_clock: Time) -> None:
+        """The node moves to `timestamp`, which it handles next.
+
+        `wall_clock` is the time of the node's wall clock at that moment: the node is
+        `wall_clock - timestamp` behind.
+        """
+
     def on_result(self, spawn: int, timestamp: Time, value: bytes) -> None:
         """The result of a spawned coroutine arrived, or the error that the coroutine raised.
 

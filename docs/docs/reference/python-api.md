@@ -119,6 +119,7 @@ A plugin is an instance of a subclass of `Plugin`, which overrides the hooks tha
 |---|---|
 | `Plugin` | The base class of every plugin. Each hook does nothing unless the subclass overrides it. |
 | `on_start(self, node)` | The node starts. `node` is a `PluginNode`. |
+| `on_advance(self, timestamp, wall_clock)` | The node moves to `timestamp`, which it handles next. `wall_clock` is the time of its wall clock at that moment, so the node is `wall_clock - timestamp` behind. |
 | `on_input(self, port, timestamp, value_timestamp, value)` | A value arrived on an input port. It is queued at `timestamp` and was sent for `value_timestamp`. `value` is the `bytes` that the connection carried. |
 | `on_action(self, port, timestamp, value)` | A value arrived on an action. `value` is its pickle. |
 | `on_close(self, port, timestamp)` | The closing of an input port or of an action arrived. The port closes at `timestamp`, which is the time of the node's wall clock, or one microstep after the last value that still waits on the port, if that is later: the tasks that wait for it resume there, and `port.closed` is true from then on. |
@@ -127,6 +128,9 @@ A plugin is an instance of a subclass of `Plugin`, which overrides the hooks tha
 | `on_end(self)` | The run of the node has ended. |
 | `node.ports` | In `on_start`: a `PluginPort` for each port and action, in the order of their declaration. A hook names a port by its position in this list. |
 | `PluginPort` | A named tuple of the `name` of a port, its `kind`, which is `"input"`, `"output"` or `"action"`, and its `serializers`: the names of the serializers of the port, one for each connection of an output. |
+| `node.name`, `node.node_id` | In `on_start`: the name of the node, which is the name of its class, and its number in the app, as a diagram shows them. |
+| `node.coordinator_endpoint` | In `on_start`: the address of the coordinator of the app, which every node of one run has. |
+| `node.is_fast_forward` | In `on_start`: whether the app runs in fast-forward mode. |
 | `node.supply_events(events)` | In `on_start`: supplies every event of the node. An event is a tuple of the name of a hook and its arguments, such as `("on_action", port, timestamp, value)`. The hooks are `on_input`, `on_action`, `on_close`, `on_result` and `on_shutdown`. A node takes one plugin that supplies events. |
 
 ## Recording
@@ -137,6 +141,16 @@ A plugin is an instance of a subclass of `Plugin`, which overrides the hooks tha
 |---|---|
 | `Recorder(path)` | Writes each event that its node gets to the file at `path`, with the timestamp at which the node handles it. |
 | `Replayer(path)` | Supplies its node with the events of the recording at `path`, each at its recorded timestamp. A recording that does not fit the ports and serializers of the node raises `RuntimeError` at the start of the node. |
+
+## Telemetry
+
+`Telemetry` is a plugin of the package `raio-telemetry-py`, imported as `raio_telemetry`. See [Telemetry](../tutorial/telemetry.md).
+
+| | |
+|---|---|
+| `Telemetry()` | Shows the lag of its node at each timestamp as a line in a plot of the Rerun viewer that runs at `127.0.0.1:9876`. In fast-forward mode it shows nothing. If no viewer answers at the start of the node, it shows nothing either and says so on the standard error. |
+| `Telemetry(viewer=address)` | Sends to the viewer at `address`, a host and a port such as `"192.168.1.20:9876"`. An address of another form raises `ValueError` at the start of the node. |
+| `raio_telemetry.DEFAULT_VIEWER_ADDRESS` | `"127.0.0.1:9876"`. |
 
 ## Version
 

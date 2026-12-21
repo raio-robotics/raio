@@ -15,6 +15,7 @@ use crate::transport::{Receiver, Sender, Transport};
 /// A node's connection to its coordinator, which the node opens by asking for its code.
 pub struct Link {
     pub(crate) node_id: NodeId,
+    pub(crate) coordinator_endpoint: String,
     /// The code the coordinator held for the node; a node written in Rust has none.
     pub code: Code,
     pub(super) sender: <TcpTransport as Transport>::Sender,
@@ -31,6 +32,7 @@ impl Link {
             let code = SERIALIZER.deserialize(&sender.call(&request).await);
             Self {
                 node_id,
+                coordinator_endpoint,
                 code,
                 sender,
                 receiver,

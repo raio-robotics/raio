@@ -20,7 +20,9 @@ Each node listens on `127.0.0.1`, so the nodes of an app currently run on one ma
 
 ## Crates
 
-The repository is one Cargo workspace with five crates. `raio-rs`, in `core`, is the runtime and the Rust API. `raio-macros`, in `core/macros`, holds the `Ports` derive macro and the `#[node]` attribute, which Rust requires to be in a crate of their own. `raio-py`, in `python`, is the Python binding. `raio-record-rs`, in `record`, and `raio-record-py`, in `record/python`, are the [plugin](plugins.md) that records and replays a node, for Rust and for Python. They depend on Raio, and Raio does not depend on them.
+The repository has two Cargo workspaces. Raio's own has five crates. `raio-rs`, in `core`, is the runtime and the Rust API. `raio-macros`, in `core/macros`, holds the `Ports` derive macro and the `#[node]` attribute, which Rust requires to be in a crate of their own. `raio-py`, in `python`, is the Python binding. `raio-record-rs`, in `record`, and `raio-record-py`, in `record/python`, are the [plugin](plugins.md) that records and replays a node, for Rust and for Python. The plugin depends on Raio, and Raio does not depend on it.
+
+`raio-telemetry-rs`, in `telemetry`, and `raio-telemetry-py`, in `telemetry/python`, are the plugin that shows the lag of a node in the Rerun viewer. They alone depend on Rerun, which brings about 400 crates with it. They are therefore a workspace of their own, with `telemetry/Cargo.lock`: the lock file, the build and the tests of Raio's workspace do not contain Rerun, and `cargo` commands at the root of the repository do not see the two crates.
 
 ## Modules of the Core
 

@@ -4,9 +4,9 @@ sidebar_position: 5
 
 # Plugins
 
-A **plugin** is an object that a node calls at the places where an event enters it: a value on a port, the result of spawned work, a closing, a shutdown. Each such place is a **hook**. A plugin observes the events, or supplies them in place of the node's connections, threads and spawned work.
+A **plugin** is an object that a node calls at the places where an event enters it: a value on a port, the result of spawned work, a closing, a shutdown. Each such place is a **hook**. A plugin observes the events, or supplies them in place of the node's connections, threads and spawned work. One more hook tells a plugin each timestamp that the node moves to.
 
-Raio knows nothing of what a plugin does. A plugin is a package of its own that depends on Raio, and Raio calls it only through the interface on this page, which it has in Rust and in Python. [`raio_record`](../tutorial/recording.md), in `record`, is built this way: its `Recorder` observes each event, and its `Replayer` supplies each event.
+Raio knows nothing of what a plugin does. A plugin is a package of its own that depends on Raio, and Raio calls it only through the interface on this page, which it has in Rust and in Python. Two plugins are built this way. In [`raio_record`](../tutorial/recording.md), in `record`, a `Recorder` observes each event and a `Replayer` supplies each event. In [`raio_telemetry`](../tutorial/telemetry.md), in `telemetry`, a `Telemetry` sends the lag of the node at each timestamp to the Rerun viewer.
 
 ## Writing a Plugin
 
@@ -172,10 +172,11 @@ In Python, a plugin travels to the process of its node with the node, so it has 
 
 | Method | Called when | What the plugin gets |
 |---|---|---|
-| `on_start(node)` | The node starts. It has its ports and is not yet connected. | `node.ports`: a `PluginPort` for each port and action, with its `name`, its `kind` and its `serializers`. |
+| `on_start(node)` | The node starts. It has its ports and is not yet connected. | A `PluginNode`: what identifies the node, and `node.ports`, a `PluginPort` for each port and action, with its `name`, its `kind` and its `serializers`. |
 | `on_input(port, timestamp, value_timestamp, value)` | A value arrives on an input port. | The timestamp at which the value is queued, the timestamp that it was sent for, and the bytes that the connection carried. |
 | `on_action(port, timestamp, value)` | A value arrives on an action. | The timestamp of the value, and the value as bytes. |
 | `on_close(port, timestamp)` | The closing of an input port or of an action arrives. | The timestamp at which the port closes. |
+| `on_advance(timestamp, wall_clock)` | The node moves to a timestamp. | The timestamp, and the time of the node's wall clock at that moment. |
 | `on_foreign_wake(task, timestamp)` | A future of another runtime wakes a task. Rust only. | The task, and the timestamp at which it resumes. |
 | `on_result(spawn, timestamp, value)` | The result of a spawned future or coroutine arrives. | The number of the spawn, the timestamp at which the result is queued, and the result as bytes. |
 | `on_shutdown(timestamp)` | The node shuts down with its app, or on an interrupt. | The timestamp of the shutdown. |
@@ -194,6 +195,29 @@ The closing of a port is an event with a timestamp from the wall clock, as a val
 An interrupted node shuts down at the time of its wall clock, or at the timestamp of its next event if that is earlier. It therefore never goes past an event without handling it, and it handles no event at the timestamp of `on_shutdown` or later. `on_shutdown` is not called for a node that finished on its own before its app shut down. A node that has finished or shut down has no further event and calls no hook but `on_end`: a port that closes after that is not an event of the node.
 
 `on_foreign_wake` is a hook of the Rust interface only. A task of a Python node awaits only Raio's own awaitables, so no future of another runtime wakes it.
+
+## The Node at Its Start
+
+The `PluginNode` of `on_start` has these fields beside `ports`:
+
+| Field | What it holds |
+|---|---|
+| `name` | The name of the node, as a [diagram](../tutorial/diagram.md) shows it: the name of the type in Rust and of the class in Python. |
+| `node_id` | The number of the node in its app, as a diagram shows it. |
+| `coordinator_endpoint` | The address of the coordinator of the app, as in `127.0.0.1:41753`. Every node of one run has the same, also a Rust node in a Python app, and two apps that run at the same time on one machine have different ones. |
+| `is_fast_forward` | Whether the node runs in fast-forward mode. In Rust the mode is that of the node, and in Python that of the app. |
+
+`Telemetry` names the line of its node with `name` and `node_id`. The coordinator and the connections carry nothing for a plugin, so `coordinator_endpoint` is what the processes of one run have in common: `Telemetry` names the recording in the viewer with it, and the nodes of the run appear together.
+
+## The Advance Hook
+
+A node calls `on_advance` each time it moves to a later timestamp, before it handles the events of that timestamp. The last call is for the timestamp at which the node shuts down, before `on_shutdown`. A node starts at the timestamp zero and does not move to it, so zero has no call.
+
+`wall_clock - timestamp` is the [lag](../concepts/time.md#lag) of the node at the timestamp. In fast-forward mode the timestamp can be ahead of the wall clock.
+
+A plugin gets this hook by implementing it, as it gets every other hook. A node with a plugin reads its wall clock once for each timestamp that it moves to, also when none of its plugins implements the hook: this took a node 80 nanoseconds at a timestamp in a measurement. A node without a plugin does not read it.
+
+In Python, the call of an empty `on_advance` took a node another 180 nanoseconds, so the binding calls only a plugin whose class overrides `on_advance`. A `Recorder` does not, and a `Telemetry` does: also in fast-forward mode and when no viewer answers, where its `on_advance` does nothing.
 
 ## Supplying Events
 
@@ -341,12 +365,14 @@ A node takes one plugin that supplies events. A second call of `supply_events` s
 
 ## A Rust Plugin in a Python App
 
-In a Python app, Raio calls every plugin through the Python interface. A plugin written in Rust therefore has a Python package whose class is a `raio.Plugin` and calls the plugin's Rust code. `raio_record` has these parts:
+In a Python app, Raio calls every plugin through the Python interface. A plugin written in Rust therefore has a Python package whose class is a `raio.Plugin` and calls the plugin's Rust code. `raio_record` and `raio_telemetry` have these parts:
 
 | Directory | Package | What it holds |
 |---|---|---|
 | `record` | The crate `raio-record-rs` | `Recorder` and `Replayer` as implementations of `Plugin`, and the reading and writing of the file. |
 | `record/python` | The Python package `raio-record-py` | The extension module `raio_record._rs`, which gives Python the reading and writing of the file, and the classes `Recorder` and `Replayer`, which are subclasses of `raio.Plugin`. |
+| `telemetry` | The crate `raio-telemetry-rs` | `Telemetry` as an implementation of `Plugin`, and `LagLine`, the line of one node in the viewer. |
+| `telemetry/python` | The Python package `raio-telemetry-py` | The extension module `raio_telemetry._rs`, which gives Python `LagLine`, and the class `Telemetry`, which is a subclass of `raio.Plugin`. |
 
 The extension module of such a package is not the extension module of Raio. The two are built separately, so they share no Rust statics and no thread-locals, and a Rust type of one is not a Rust type of the other. Everything between Raio and the plugin passes through Python objects: a timestamp is a `raio.Time`, which the plugin reads through `nanos` and `microstep` and makes with `raio.Time(nanos, microstep)`, a value is `bytes`, and a port is a `raio.PluginPort`, which is a named tuple.
 
@@ -360,13 +386,14 @@ Each hook is called at one place in the core:
 | `on_input` | `deliver` in `core/src/app/connection.rs`, where a frame becomes a queued value. |
 | `on_action` | The task that `Builder::action` creates in `core/src/app/builder.rs`. |
 | `on_close` | `InputChannel::close` in `core/src/app/port.rs`. |
+| `on_advance` | `NodeScheduler::notify_advance` in `core/src/node/scheduler/timestamps.rs`, which `advance_to` calls there and `finish_at` calls in `core/src/node/scheduler/shutdown.rs`. |
 | `on_foreign_wake` | `NodeScheduler::defer` in `core/src/node/scheduler/run.rs`. |
 | `on_result` | The forwarding task of an `ExternalTask` in `core/src/app/external_task.rs`. |
 | `on_shutdown` | `NodeScheduler::finish_at` in `core/src/node/scheduler/shutdown.rs`. |
 
 `NodeScheduler::call_plugins` in `core/src/node/scheduler/mod.rs` calls a hook on every plugin, and calls none once the node has finished or shut down.
 
-`start_plugins` in `core/src/app/supply.rs` calls `on_start` and puts each supplied event where the node finds it at its timestamp: a value on the queue of its port, a closing on the channel of its port, a result with the scheduler until its spawn is called, and a shutdown as the shutdown timestamp of the node. `Link::run` in `core/src/coordinator/link.rs` asks the coordinator for the shutdown of the app when a node with a supplied shutdown starts.
+`start_plugins` in `core/src/app/supply.rs` calls `on_start`, and puts each supplied event where the node finds it at its timestamp: a value on the queue of its port, a closing on the channel of its port, a result with the scheduler until its spawn is called, and a shutdown as the shutdown timestamp of the node. `Link::run` in `core/src/coordinator/link.rs` asks the coordinator for the shutdown of the app when a node with a supplied shutdown starts.
 
 Every timestamp that comes from the wall clock is made by `NodeScheduler::mint_physical_timestamp`, and each of its callers is one of the places above. A node whose events a plugin supplies calls it only for an interrupt and for a future of another runtime, at which a `Replayer` stops the node.
 

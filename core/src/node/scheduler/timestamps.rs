@@ -16,7 +16,18 @@ impl NodeScheduler {
         self.now.set(time);
         self.timestamp_complete.set(false);
         self.is_physical.set(false);
+        self.notify_advance();
         self.deliver_events();
+    }
+
+    /// Tell the plugins that the node has moved to its current timestamp. A node without a
+    /// plugin reads no clock for it.
+    pub(super) fn notify_advance(&self) {
+        if self.plugins.borrow().is_empty() {
+            return;
+        }
+        let (timestamp, wall_clock) = (self.now(), self.physical_now());
+        self.call_plugins(|plugin| plugin.on_advance(timestamp, wall_clock));
     }
 
     /// Deliver the events that the sources hold for the current timestamp. An event that a
@@ -147,7 +158,44 @@ mod tests {
     use crate::app::{Builder, ExternalTask, InputPort};
     use crate::node::alarms::Alarms;
     use crate::node::{EventSink, Node};
+    use crate::plugin::Plugin;
     use crate::time::{HOUR, MS, S};
+
+    /// Keeps each timestamp that its node moves to, with the wall clock that came with it.
+    struct AdvanceLog(Rc<RefCell<Vec<(Time, Time)>>>);
+
+    impl Plugin for AdvanceLog {
+        fn on_advance(&mut self, timestamp: Time, wall_clock: Time) {
+            self.0.borrow_mut().push((timestamp, wall_clock));
+        }
+    }
+
+    #[test]
+    fn a_plugin_gets_each_timestamp_that_the_node_moves_to_with_the_wall_clock_of_the_node() {
+        let scheduler = NodeScheduler::realtime(5 * S);
+        let advances = Rc::new(RefCell::new(Vec::new()));
+        let advance_log = Box::new(AdvanceLog(advances.clone()));
+        scheduler.plugins.borrow_mut().push(advance_log);
+
+        scheduler.advance_to(1 * S);
+        scheduler.set_physical_now(7 * S);
+        scheduler.shut_down_at(2 * S);
+        // The shutdown timestamp is the last that the node moves to.
+        assert!(scheduler.try_advance());
+        assert!(!scheduler.try_advance());
+
+        let advances = advances.borrow();
+        let timestamps: Vec<Time> = advances.iter().map(|(timestamp, _)| *timestamp).collect();
+        assert_eq!(timestamps, [1 * S, 2 * S]);
+        // The wall clock is read at the moment of the move.
+        for ((_, wall_clock), physical_now) in advances.iter().zip([5 * S, 7 * S]) {
+            let read_after = *wall_clock - physical_now;
+            assert!(
+                Time::ZERO <= read_after && read_after < 1 * S,
+                "{wall_clock}"
+            );
+        }
+    }
 
     #[test]
     fn ent_is_the_min_over_all_event_sources() {

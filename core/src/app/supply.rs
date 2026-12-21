@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use super::port::{InputChannel, OutputChannel};
+use crate::coordinator::Link;
 use crate::diagram::PortKind;
-use crate::node::{NodeScheduler, SuppliedEvents};
+use crate::node::{ExecutionMode, NodeScheduler, SuppliedEvents};
 use crate::plugin::{Event, PluginNode, PluginPort};
 use crate::serializer::Serializer;
 use crate::time::Time;
@@ -62,6 +63,8 @@ impl<T: 'static> AnyPort for SuppliedChannel<T> {
 /// each event where the node finds it at its timestamp, and tell the plugins of it.
 pub(crate) fn start_plugins(
     scheduler: &NodeScheduler,
+    name: &str,
+    link: &Link,
     ports: &[(String, PortKind)],
     any_ports: &[Rc<dyn AnyPort>],
 ) {
@@ -74,6 +77,10 @@ pub(crate) fn start_plugins(
             serializers: any_port.serializers(),
         });
     let mut plugin_node = PluginNode {
+        name: name.to_string(),
+        node_id: link.node_id,
+        coordinator_endpoint: link.coordinator_endpoint.clone(),
+        is_fast_forward: scheduler.execution_mode.get() == ExecutionMode::FastForward,
         ports: ports.collect(),
         plugin_name: String::new(),
         supplied_events: None,
