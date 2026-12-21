@@ -38,6 +38,12 @@ The example of `raio_record` is in the directory of that package. Run it with `p
 |---|---|
 | [`record.py`](https://github.com/raio-robotics/raio/blob/main/record/python/examples/record.py) | Recording a node, and replaying it. |
 
+The example of `raio_telemetry` is in the directory of that package. Start the Rerun viewer with `rerun`, then run the example with `python telemetry/python/examples/telemetry.py`.
+
+| Example | Shows |
+|---|---|
+| [`telemetry.py`](https://github.com/raio-robotics/raio/blob/main/telemetry/python/examples/telemetry.py) | The lag of two nodes as a live plot in the Rerun viewer. |
+
 ## Rust
 
 Run one with `cargo run --example <name>`.
@@ -74,3 +80,9 @@ The example of `raio_record` is in the crate `raio-record-rs`. Run it with `carg
 | Example | Shows |
 |---|---|
 | [`record.rs`](https://github.com/raio-robotics/raio/blob/main/record/examples/record.rs) | Recording a node, and replaying it. |
+
+The example of `raio_telemetry` is in the crate `raio-telemetry-rs`. Start the Rerun viewer with `rerun`, then run the example with `cargo run --manifest-path telemetry/Cargo.toml --example telemetry`: the crate is in a Cargo workspace of its own.
+
+| Example | Shows |
+|---|---|
+| [`telemetry.rs`](https://github.com/raio-robotics/raio/blob/main/telemetry/examples/telemetry.rs) | The lag of two nodes as a live plot in the Rerun viewer. |

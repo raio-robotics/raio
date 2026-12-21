@@ -102,6 +102,8 @@ The two APIs have the same concepts under slightly different names:
 | Write a plugin | `impl Plugin for MyPlugin` | `class MyPlugin(raio.Plugin)` |
 | Record a node | `node.plugin(Recorder::new(path))` | `node.plugin(Recorder(path))` |
 | Replay a node | `node.plugin(Replayer::new(path))` | `node.plugin(Replayer(path))` |
+| Show the lag of a node | `node.plugin(Telemetry::new())` | `node.plugin(Telemetry())` |
+| Use a viewer on another machine | `node.plugin(Telemetry::new().viewer(address))` | `node.plugin(Telemetry(viewer=address))` |
 
 ## Differences from Python
 
@@ -117,8 +119,10 @@ The Rust `App` has no fast-forward mode. A node runs in fast-forward mode when t
 
 ## Plugins
 
-A plugin implements `raio::plugin::Plugin`, whose methods are the hooks: `on_start`, `on_input`, `on_action`, `on_close`, `on_foreign_wake`, `on_result`, `on_shutdown` and `on_end`. Each has an empty default, so a plugin implements the hooks that it uses. Python has every hook but `on_foreign_wake`, since a task of a Python node awaits no future of another runtime. `on_start` gets a `PluginNode`: its `ports` are a `PluginPort` for each port and action, and its `supply_events` takes the `Event`s of a plugin that supplies them. See [Plugins](../developer/plugins.md).
+A plugin implements `raio::plugin::Plugin`, whose methods are the hooks: `on_start`, `on_input`, `on_action`, `on_close`, `on_advance`, `on_foreign_wake`, `on_result`, `on_shutdown` and `on_end`. Each has an empty default, so a plugin implements the hooks that it uses. Python has every hook but `on_foreign_wake`, since a task of a Python node awaits no future of another runtime. `on_start` gets a `PluginNode`: its `ports` are a `PluginPort` for each port and action, and its `supply_events` takes the `Event`s of a plugin that supplies them. Its `name`, `node_id`, `coordinator_endpoint` and `is_fast_forward` identify the node and its run. See [Plugins](../developer/plugins.md).
 
 `Recorder` and `Replayer` are in the crate `raio-record-rs`, imported as `raio_record`. See [Recording and Replay](../tutorial/recording.md).
+
+`Telemetry` is in the crate `raio-telemetry-rs`, imported as `raio_telemetry`. `raio_telemetry::DEFAULT_VIEWER_ADDRESS` is the address of the viewer that `Telemetry::new()` sends to, `127.0.0.1:9876`. See [Telemetry](../tutorial/telemetry.md).
 
 The version of the crate is `raio::VERSION`.

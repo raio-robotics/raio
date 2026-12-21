@@ -210,8 +210,9 @@ impl<N: 'static> CreatedNode<N> {
                 .triggers
                 .map(|fields| fields.iter().map(|field| position(field)).collect()),
         });
+        let name = short(std::any::type_name::<N>());
         let diagram = DiagramNode {
-            name: short(std::any::type_name::<N>()),
+            name: name.clone(),
             ports: ports.clone(),
             tasks: shown.collect(),
         };
@@ -222,7 +223,7 @@ impl<N: 'static> CreatedNode<N> {
         // Wire the node through the coordinator and run it until it finishes.
         let run = move |link: Link| {
             if !scheduler.plugins.borrow().is_empty() {
-                start_plugins(&scheduler, &ports, &builder.any_ports);
+                start_plugins(&scheduler, &name, &link, &ports, &builder.any_ports);
             }
             for task in builder.system_tasks {
                 runtime.spawn_system_task(task);

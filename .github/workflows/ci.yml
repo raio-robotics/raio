@@ -23,6 +23,7 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all --check
+      - run: cargo fmt --all --check --manifest-path telemetry/Cargo.toml
 
   test:
     strategy:
@@ -51,6 +52,40 @@ jobs:
         run: pip install -e ./record/python
       - name: Python tests of raio_record
         working-directory: record/python
+        run: python -m pytest tests/ -q
+
+  # raio_telemetry is a workspace of its own: this job alone builds Rerun.
+  telemetry:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: "3.9" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            telemetry
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Rust tests of raio_telemetry
+        working-directory: telemetry
+        run: cargo test --locked
+      - name: Install the Python packages of raio and raio_record
+        run: pip install -e ./python -e ./record/python pytest
+      # `editable-profile` in its pyproject.toml makes this build in the profile of `cargo test`,
+      # which has built most of what it needs.
+      - name: Install the Python package of raio_telemetry
+        run: pip install -e ./telemetry/python
+      - name: Python tests of raio_telemetry
+        working-directory: telemetry/python
         run: python -m pytest tests/ -q
 
   docs:

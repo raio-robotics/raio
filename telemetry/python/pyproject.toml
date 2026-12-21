@@ -1,0 +1,30 @@
+[build-system]
+requires = ["maturin>=1.10,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "raio-telemetry-py"
+description = "Shows the lag of each raio node as a live plot in the Rerun viewer"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+dynamic = ["version"]
+dependencies = ["raio-py==0.2.0"] # x-release-please-version
+
+[tool.maturin]
+# An editable install, as CI makes it, builds in the profile of `cargo test`, and so uses most
+# of what `cargo test` in this workspace has built.
+editable-profile = "dev"
+python-source = "python"
+module-name = "raio_telemetry._rs"
+features = ["extension-module"]
+exclude = [
+    "**/__pycache__/**",
+    "**/*.py[cod]",
+    "**/.pytest_cache/**",
+    "**/.mypy_cache/**",
+    "**/.ruff_cache/**",
+    "**/.DS_Store",
+]
+
+[dependency-groups]
+dev = ["pytest"]

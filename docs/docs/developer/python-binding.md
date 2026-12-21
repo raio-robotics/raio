@@ -42,6 +42,8 @@ Otherwise the process flushes its output and ends with `os._exit`, with the exit
 
 A plugin is a Python object that `Node.plugin` keeps on the node, so it reaches the node's process with the node. There `run_node` wraps each plugin in a `PyPlugin` and adds it to the node of the core. A `PyPlugin` implements the `Plugin` trait of the core: for each hook that Python has it calls the method of the same name on the Python object, with timestamps as `raio.Time` and values as `bytes`. An error that the method raises unwinds the node's thread as a panic that carries the error, and `run_node` raises it, so the node fails with the error of the plugin.
 
+The `PluginNode` of Python has the name of the node's class as its `name`, and the names that Python has for the ports. A `PyPlugin` checks once, when `run_node` makes it, whether the class of its plugin has an `on_advance` other than the empty one of `raio.Plugin`, and calls into Python at a timestamp only then. A plugin without the hook therefore costs its node no call into Python at a timestamp. An `on_advance` that is set on the object and not on its class is not called.
+
 The outcome of a spawned coroutine is a `Payload` type of the binding, whose serializer pickles the pair that `on_result` gets. A node whose events a plugin supplies drops the future that holds a spawned coroutine without running it. The binding then closes the coroutine, so that Python does not warn that it was never awaited.
 
 See [Plugins](plugins.md) for the interface.

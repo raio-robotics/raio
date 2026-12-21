@@ -23,6 +23,8 @@ use crate::task::spawn_task;
 /// A node's code as Python loaded it: all that raio-rs needs to build the node and run it.
 #[derive(FromPyObject)]
 struct Loaded {
+    /// The name of the node.
+    name: String,
     /// The name of each port, in the order of their positions.
     names: Vec<String>,
     /// The kind of each port, in the same order: input, output or action.
@@ -140,6 +142,7 @@ fn run_node(
     })?;
     let loaded = load.call1(py, (PyBytes::new(py, &code),))?;
     let Loaded {
+        name,
         names,
         kinds,
         serializers,
@@ -162,10 +165,7 @@ fn run_node(
     Runtime::set_idle_hook(release_gil);
     let node = create_node(build);
     for plugin in plugins {
-        node.plugin(PyPlugin {
-            plugin,
-            port_names: names.clone(),
-        });
+        node.plugin(PyPlugin::new(plugin.bind(py), name.clone(), names.clone())?);
     }
     let run = catch_unwind(AssertUnwindSafe(|| run_node_on(link, node)));
     ACTION_SENDERS.lock().unwrap().clear(); // A value sent from now on finds its action closed.

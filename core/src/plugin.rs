@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::diagram::PortKind;
+use crate::node::NodeId;
 use crate::runtime::TaskId;
 use crate::time::Time;
 
@@ -37,6 +38,10 @@ pub trait Plugin {
     /// waits, if that is later. The tasks that wait for the port resume there, and the port is
     /// closed from then on.
     fn on_close(&mut self, _port: usize, _timestamp: Time) {}
+
+    /// The node moves to `timestamp`, which it handles next. `wall_clock` is the time of the
+    /// node's wall clock at that moment: the node is `wall_clock - timestamp` behind.
+    fn on_advance(&mut self, _timestamp: Time, _wall_clock: Time) {}
 
     /// A future of another runtime woke a task, which resumes at `timestamp`.
     fn on_foreign_wake(&mut self, _task: TaskId, _timestamp: Time) {}
@@ -131,6 +136,14 @@ pub struct PluginPort {
 
 /// A node at its start, as `Plugin::on_start` gets it.
 pub struct PluginNode {
+    /// The name of the node, as a diagram shows it.
+    pub name: String,
+    /// The number of the node in its app, as a diagram shows it.
+    pub node_id: NodeId,
+    /// The address of the coordinator of the app, which every node of one run has.
+    pub coordinator_endpoint: String,
+    /// Whether the node runs in fast-forward mode, where the wall clock does not pace it.
+    pub is_fast_forward: bool,
     /// The ports and actions of the node, in the order of their positions.
     pub ports: Vec<PluginPort>,
     /// The plugin whose `on_start` runs.

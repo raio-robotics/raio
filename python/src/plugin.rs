@@ -16,6 +16,18 @@ use crate::time::PyTime;
 /// A node at its start, as the `on_start` method of a plugin gets it.
 #[pyclass(name = "PluginNode", module = "raio")]
 struct PyPluginNode {
+    /// The name of the node, as a diagram shows it.
+    #[pyo3(get)]
+    name: String,
+    /// The number of the node in its app, as a diagram shows it.
+    #[pyo3(get)]
+    node_id: usize,
+    /// The address of the coordinator of the app, which every node of one run has.
+    #[pyo3(get)]
+    coordinator_endpoint: String,
+    /// Whether the app runs in fast-forward mode, where the wall clock does not pace the node.
+    #[pyo3(get)]
+    is_fast_forward: bool,
     /// A `raio.PluginPort` for each port and action of the node, in the order of their
     /// positions.
     #[pyo3(get)]
@@ -95,12 +107,33 @@ fn to_event(event: &Bound<'_, PyTuple>) -> PyResult<Event> {
 
 /// A plugin written in Python, as the core calls it.
 pub(crate) struct PyPlugin {
-    pub(crate) plugin: Py<PyAny>,
+    plugin: Py<PyAny>,
+    /// The name that Python has for the node.
+    node_name: String,
     /// The name that Python has for each port of the node, in the order of their positions.
-    pub(crate) port_names: Vec<String>,
+    port_names: Vec<String>,
+    /// Whether the class of the plugin has an `on_advance` of its own. The node moves to a
+    /// timestamp without a call into Python for a plugin that has none.
+    overrides_on_advance: bool,
 }
 
 impl PyPlugin {
+    pub(crate) fn new(
+        plugin: &Bound<'_, PyAny>,
+        node_name: String,
+        port_names: Vec<String>,
+    ) -> PyResult<Self> {
+        let plugin_class = plugin.py().import("raio._py.plugin")?.getattr("Plugin")?;
+        let empty_on_advance = plugin_class.getattr("on_advance")?;
+        let on_advance = plugin.get_type().getattr("on_advance")?;
+        Ok(Self {
+            plugin: plugin.clone().unbind(),
+            node_name,
+            port_names,
+            overrides_on_advance: !on_advance.is(&empty_on_advance),
+        })
+    }
+
     /// Call the method of the plugin for a hook. An error that it raises stops the node:
     /// `run_node` raises it.
     fn call<'py>(
@@ -135,6 +168,10 @@ impl Plugin for PyPlugin {
                 Ok(port.unbind())
             });
             let plugin_node = PyPluginNode {
+                name: self.node_name.clone(),
+                node_id: node.node_id,
+                coordinator_endpoint: node.coordinator_endpoint.clone(),
+                is_fast_forward: node.is_fast_forward,
                 ports: ports.collect::<PyResult<_>>()?,
                 supplied_events: None,
             };
@@ -172,6 +209,15 @@ impl Plugin for PyPlugin {
     fn on_close(&mut self, port: usize, timestamp: Time) {
         Python::attach(|py| {
             self.call(py, "on_close", (port, PyTime(timestamp)));
+        });
+    }
+
+    fn on_advance(&mut self, timestamp: Time, wall_clock: Time) {
+        if !self.overrides_on_advance {
+            return;
+        }
+        Python::attach(|py| {
+            self.call(py, "on_advance", (PyTime(timestamp), PyTime(wall_clock)));
         });
     }
 

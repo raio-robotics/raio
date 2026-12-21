@@ -12,6 +12,7 @@ benchmark/results/
 **/.pytest_cache/
 python/python/raio/_rs/
 record/python/python/raio_record/*.so
+telemetry/python/python/raio_telemetry/*.so
 
 ## AI
 .claude/

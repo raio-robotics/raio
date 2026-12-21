@@ -94,6 +94,7 @@ impl NodeScheduler {
         self.now.set(timestamp);
         self.timestamp_complete.set(false);
         self.is_physical.set(is_physical);
+        self.notify_advance();
         // The plugins know the shutdown that one of them supplied. A node that finished on its
         // own shut down then, and calls no hook now.
         if self.supplied_shutdown_timestamp() != Some(timestamp) {
