@@ -90,7 +90,11 @@ impl Sender for TcpSender {
             Err(error) if matches!(error.kind(), BrokenPipe | ConnectionReset) => {
                 self.peer_exited = true;
                 let peer = self.peer;
-                eprintln!("warning: the peer at {peer} has exited; messages to it are dropped");
+                let warning =
+                    format!("warning: the peer at {peer} has exited; messages to it are dropped\n");
+                // `eprint!` makes one write for each part of a format string. As one argument,
+                // the line does not mix with the line of another process.
+                eprint!("{warning}");
             }
             written => written.unwrap(),
         }

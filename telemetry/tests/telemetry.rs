@@ -13,6 +13,8 @@ use raio_record::{Recorder, Replayer, read_events};
 use raio_telemetry::{LagLine, Telemetry};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
@@ -256,18 +258,39 @@ fn the_lag_of_a_node_is_its_wall_clock_minus_its_timestamp_in_milliseconds() {
     );
 }
 
-/// Run the `telemetry` example with the address of a viewer. Return what it printed, and what
-/// it wrote to its standard error.
-fn run_example(viewer_address: &str) -> (String, String) {
+/// Run the `telemetry` example with the address of a viewer. Return what it printed, and each
+/// write to its standard error.
+fn run_example(viewer_address: &str) -> (String, Vec<String>) {
     let test = std::env::current_exe().unwrap();
     let mut programs = test
         .ancestors()
         .map(|directory| directory.join("examples/telemetry"));
     let mut example = Command::new(programs.find(|program| program.is_file()).unwrap());
-    let output = example.arg(viewer_address).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    (text(output.stdout), text(output.stderr))
+    // A datagram socket keeps each write apart, where a pipe joins them.
+    let (error_receiver, error_sender) = UnixDatagram::pair().unwrap();
+    let end_sender = error_sender.try_clone().unwrap();
+    example
+        .arg(viewer_address)
+        .stderr(OwnedFd::from(error_sender));
+    // Read while the example runs: the socket holds a few hundred unread writes, and a panic
+    // with a full backtrace makes more.
+    let error_reader = thread::spawn(move || {
+        let mut error_writes = Vec::new();
+        let mut datagram = [0; 1024];
+        loop {
+            let length = error_receiver.recv(&mut datagram).unwrap();
+            if length == 0 {
+                return error_writes;
+            }
+            error_writes.push(String::from_utf8(datagram[..length].to_vec()).unwrap());
+        }
+    });
+    let output = example.output().unwrap();
+    // The example makes no empty write, so an empty datagram is the end of its writes.
+    end_sender.send(&[]).unwrap();
+    let error_writes = error_reader.join().unwrap();
+    assert!(output.status.success(), "{output:?} {error_writes:?}");
+    (String::from_utf8(output.stdout).unwrap(), error_writes)
 }
 
 /// What the `telemetry` example prints.
@@ -281,14 +304,14 @@ fn a_node_whose_viewer_does_not_run_says_so_once_and_runs_as_without_the_plugin(
     // Nothing listens at the port of TCPMUX.
     let viewer_address = "127.0.0.1:1";
     assert!(matches!(connect(viewer_address), Ok(None)));
-    let (printed, errors) = run_example(viewer_address);
+    let (printed, mut error_writes) = run_example(viewer_address);
     assert_eq!(printed, EXAMPLE_LINES);
-    let mut errors: Vec<&str> = errors.lines().collect();
-    errors.sort();
+    // Each node writes its line in one write, so that the two lines do not mix.
+    error_writes.sort();
     let no_viewer = "raio_telemetry: no viewer answers at 127.0.0.1:1, so the lag of";
-    let camera = format!("{no_viewer} Camera 1 is not shown");
-    let detector = format!("{no_viewer} Detector 2 is not shown");
-    assert_eq!(errors, [camera, detector]);
+    let camera = format!("{no_viewer} Camera 1 is not shown\n");
+    let detector = format!("{no_viewer} Detector 2 is not shown\n");
+    assert_eq!(error_writes, [camera, detector]);
 }
 
 #[test]
@@ -445,8 +468,11 @@ fn a_recording_has_no_lag_and_a_replayed_node_shows_the_lag_of_the_replay() {
 #[test]
 fn telemetry() {
     let viewer = TestViewer::start();
-    let (printed, errors) = run_example(&viewer.address);
-    assert_eq!((printed.as_str(), errors.as_str()), (EXAMPLE_LINES, ""));
+    let (printed, error_writes) = run_example(&viewer.address);
+    assert_eq!(
+        (printed.as_str(), error_writes),
+        (EXAMPLE_LINES, Vec::new())
+    );
 
     let received = viewer.received();
     let frame_timestamps = (1..=220).map(|frame| (frame * 10 * MS).to_string());

@@ -299,11 +299,17 @@ where
                         if waiting.remove(&node_id) && waiting.is_empty() {
                             let (shutdown, late_node_id) = latest_offer;
                             match requested_timestamp {
-                                Some(requested) if shutdown > requested => eprintln!(
-                                    "warning: the app shuts down at {shutdown} and not at \
-                                     {requested} as requested: node {late_node_id} was at or \
-                                     past {requested} when it was asked"
-                                ),
+                                Some(requested) if shutdown > requested => {
+                                    let warning = format!(
+                                        "warning: the app shuts down at {shutdown} and not at \
+                                         {requested} as requested: node {late_node_id} was at \
+                                         or past {requested} when it was asked\n"
+                                    );
+                                    // `eprint!` makes one write for each part of a format
+                                    // string. As one argument, the line does not mix with the
+                                    // line of another process.
+                                    eprint!("{warning}");
+                                }
                                 _ => {}
                             }
                             let shutdown = CoordinatorMessage::Shutdown(shutdown);

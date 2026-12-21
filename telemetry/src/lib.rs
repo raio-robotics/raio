@@ -101,10 +101,13 @@ impl LagLine {
         };
         let line_name = format!("{node_name} {node_id}");
         if !socket_addresses.iter().any(answers) {
-            eprintln!(
+            let notice = format!(
                 "raio_telemetry: no viewer answers at {viewer_address}, \
-                 so the lag of {line_name} is not shown"
+                 so the lag of {line_name} is not shown\n"
             );
+            // `eprint!` makes one write for each part of a format string. As one argument, the
+            // line does not mix with the line of another process.
+            eprint!("{notice}");
             return Ok(None);
         }
 
