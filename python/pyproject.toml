@@ -11,6 +11,9 @@ license = "Apache-2.0"
 dynamic = ["version"]
 dependencies = ["cloudpickle", "msgpack"]
 
+[project.scripts]
+raio = "raio.__main__:main"
+
 [tool.maturin]
 python-source = "python"
 module-name = "raio._rs.core"

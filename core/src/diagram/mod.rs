@@ -9,6 +9,7 @@ mod svg;
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::coordinator::Connection;
@@ -45,14 +46,15 @@ pub struct DiagramNode {
 }
 
 /// What a diagram shows of one task or reaction.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct DiagramTask {
     pub name: String,
     /// The positions of the ports and actions that trigger a reaction; `None` for a task.
     pub triggers: Option<Vec<usize>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PortKind {
     Input,
     Output,
