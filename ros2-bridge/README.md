@@ -79,8 +79,21 @@ Do step 1 first. If the limit stays below `min`, Cyclone does not start: creatin
 
 ## Examples
 
-The examples are the consumers used to check and measure the bridge, configured by environment variables:
+The [ROS 2 tutorial](https://raio-robotics.com/docs/next/tutorial/ros2) walks through them.
 
-- `ros_trace`: one camera input.
-- `ros_inputs`: a camera and an IMU input on one node.
-- `ros_relay`: a ROS → Raio → ROS relay.
+- [`ros_subscribe`](examples/ros_subscribe.rs): a node prints each image that ROS publishes on `/camera/image`.
+- [`ros_forward`](examples/ros_forward.rs): a node forwards each image from `/camera/image` to `/camera/forwarded`, unchanged.
+
+Run one from this directory, with a ROS 2 environment sourced:
+
+```bash
+cargo run --example ros_subscribe
+```
+
+## Test and benchmark programs
+
+The programs in `tools/` check and measure the bridge, configured by environment variables. They build with the examples.
+
+- `ros_relay`: the ROS → raio → ROS relay that `tests/roundtrip.py` runs.
+- `ros_trace`: one camera input, traced per message.
+- `ros_inputs`: a camera and an IMU input on one node, traced per message.

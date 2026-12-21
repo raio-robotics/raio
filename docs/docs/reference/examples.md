@@ -96,3 +96,10 @@ The example of `raio_telemetry` is in the crate `raio-telemetry-rs`. Start the R
 | Example | Shows |
 |---|---|
 | [`telemetry.rs`](https://github.com/raio-robotics/raio/blob/main/telemetry/examples/telemetry.rs) | The lag of two nodes as a live plot in the Rerun viewer. |
+
+The examples of the ROS 2 bridge are in the crate `raio-ros2`, which builds only where ROS 2 is installed. Run one with `cargo run --example <name>` from the directory `ros2-bridge`, with a ROS 2 environment sourced.
+
+| Example | Shows |
+|---|---|
+| [`ros_subscribe.rs`](https://github.com/raio-robotics/raio/blob/main/ros2-bridge/examples/ros_subscribe.rs) | A node that prints each image that ROS publishes on a topic. |
+| [`ros_forward.rs`](https://github.com/raio-robotics/raio/blob/main/ros2-bridge/examples/ros_forward.rs) | A node that forwards each image from one ROS topic to another. |

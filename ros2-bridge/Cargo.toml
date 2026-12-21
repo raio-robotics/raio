@@ -13,11 +13,25 @@ libc = "0.2"
 raio-rs = {path = "../core"}
 
 [dev-dependencies]
-serde_json = "1" # The trace examples write frame ids, which publishers choose, as JSON strings.
-sha2 = "0.10" # The trace example hashes each message, as the profile harness checks.
+serde_json = "1" # The trace tools write frame ids, which publishers choose, as JSON strings.
+sha2 = "0.10" # The trace tool hashes each message, as the profile harness checks.
 
 [build-dependencies]
 cc = "1"
+
+# The programs that test and measure the bridge, apart from the examples. They build as examples,
+# with `cargo build --examples`, and are configured by environment variables.
+[[example]]
+name = "ros_relay"
+path = "tools/ros_relay.rs"
+
+[[example]]
+name = "ros_trace"
+path = "tools/ros_trace.rs"
+
+[[example]]
+name = "ros_inputs"
+path = "tools/ros_inputs.rs"
 
 # Not a member of the raio workspace, whose CI has no ROS installation.
 [workspace]
