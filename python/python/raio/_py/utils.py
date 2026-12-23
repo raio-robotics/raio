@@ -24,7 +24,8 @@ def flush_output():
 def buffer_output_by_line():
     """Write each line when it ends, so that the lines of several processes stay whole."""
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(line_buffering=True)
+        # With PYTHONUNBUFFERED set, write_through is on, and `print` writes each part by itself.
+        stream.reconfigure(line_buffering=True, write_through=False)
 
 
 def end_processes(children):
