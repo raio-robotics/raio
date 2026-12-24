@@ -19,13 +19,13 @@ source /opt/ros/jazzy/setup.bash
 ## Receiving a Topic
 
 **`RosInput::start(&node, topic, message_type, options, action.handle())`** subscribes to `topic` and sends each message to the action as a [physical event](actions.md): the message has the time of the wall clock at its arrival as its
-timestamp. The input stops when it is dropped, so the task keeps it in a variable until it no longer needs the topic.
+timestamp. The input stops when it is dropped, so the task keeps it in a variable until it no longer needs the topic. If taking a message fails, the input closes the action, which ends the loop, and **`camera.stop()`** returns the error.
 
 Below, `Viewer` prints the size of each image that a camera publishes on `/camera/image`.
 
 ![Diagram of ros_subscribe.rs](img/ros_subscribe.svg)
 
-```rust title="ros2-bridge/examples/ros_subscribe.rs" {24-33}
+```rust title="ros2-bridge/examples/ros_subscribe.rs" {24-33,36}
 //! Print each image that a ROS 2 camera publishes, from inside a raio node.
 
 use raio::app::{Action, App, Builder, Node, Ports, node};
@@ -49,7 +49,7 @@ impl Viewer {
     #[task]
     async fn view(&self) {
         // Every message on /camera/image becomes a value of the `images` action.
-        let _camera = RosInput::start(
+        let camera = RosInput::start(
             &self.node,
             "/camera/image",
             "sensor_msgs/msg/Image",
@@ -60,6 +60,8 @@ impl Viewer {
         while let Some((image, time)) = self.images.wait().await {
             println!("received {} bytes at {time}", image.bytes().len());
         }
+        // The loop ends when the input closes the action, as it does on an error.
+        camera.stop().unwrap();
     }
 }
 
@@ -94,7 +96,7 @@ Below, `Forwarder` publishes each image from `/camera/image` to `/camera/forward
 
 ![Diagram of ros_forward.rs](img/ros_forward.svg)
 
-```rust title="ros2-bridge/examples/ros_forward.rs" {24,34-35}
+```rust title="ros2-bridge/examples/ros_forward.rs" {24,34-35,38}
 //! Forward every image from one ROS 2 topic to another through a raio node.
 
 use raio::app::{Action, App, Builder, Node, Ports, node};
@@ -119,7 +121,7 @@ impl Forwarder {
     async fn forward(&self) {
         let image_type = "sensor_msgs/msg/Image";
         let output = RosOutput::open("/camera/forwarded", image_type, Qos::default()).unwrap();
-        let _camera = RosInput::start(
+        let camera = RosInput::start(
             &self.node,
             "/camera/image",
             image_type,
@@ -131,6 +133,8 @@ impl Forwarder {
         while let Some((image, _)) = self.images.wait().await {
             output.publish(image.bytes()).unwrap();
         }
+        // The loop ends when the input closes the action, as it does on an error.
+        camera.stop().unwrap();
     }
 }
 

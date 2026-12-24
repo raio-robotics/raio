@@ -5,7 +5,7 @@ Usage: roundtrip.py RELAY [COUNT]
 
 RELAY is the built `ros_relay` example. The middleware is the one RMW_IMPLEMENTATION names; for
 rmw_zenoh_cpp the script starts a Zenoh router first. The check fails unless:
-- every image reaches the ROS subscriber, in order, with the pixels it was sent with;
+- every image reaches the ROS subscriber, in order, exactly as it was sent;
 - the raio node took every image into a lent ROS buffer (no copies);
 - the raio node's output was acknowledged before it stopped, or, on rmw_zenoh_cpp, which cannot
   report acknowledgements, the node was told so.
@@ -61,7 +61,7 @@ def main():
         rclpy.init(args=[])
         node = rclpy.create_node("raio_ci_roundtrip")
         node.create_subscription(Image, TOPIC_OUT, lambda m: received.append(
-            (m.header.frame_id, bytes(m.data) == bytes(image(int(m.header.frame_id)).data))), 10)
+            (m.header.frame_id, m == image(int(m.header.frame_id)))), 10)
         publisher = node.create_publisher(Image, TOPIC_IN, 10)
         wait_for(lambda: publisher.get_subscription_count() and node.count_publishers(TOPIC_OUT),
                  "the raio node to subscribe and advertise", 30, spin=node)
@@ -87,7 +87,7 @@ def main():
     if [frame for frame, _ in received] != [str(i) for i in range(count)]:
         problems.append(f"frames out of order or missing: {[frame for frame, _ in received]}")
     if not all(ok for _, ok in received):
-        problems.append("some images came back with different pixels")
+        problems.append("some images came back changed")
     rows = [json.loads(line) for line in (out / "relay.jsonl").read_text().splitlines()]
     hops, acked = [r for r in rows if "receipt_ns" in r], rows[-1].get("acked")
     if sum(r["loaned"] for r in hops) != count:

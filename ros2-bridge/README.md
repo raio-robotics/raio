@@ -42,7 +42,7 @@ Without ROS on the host, build the image in `Dockerfile.build` once, then run `.
 
 ## Checks
 
-The workspace CI has no ROS, so the `ROS 2 bridge` workflow (`.github/workflows/ros2-bridge.yml`) checks this crate in the `ros:jazzy-ros-core` image. It runs when this crate, `core/` or the workspace manifest changes. It checks formatting and Clippy and builds the examples. Then `tests/roundtrip.py` relays 30 images ROS → raio → ROS on Fast DDS, Cyclone DDS and Zenoh. A run fails unless every image comes back intact and in order, lent rather than copied, and acknowledged. To run the same check locally, build the examples (`./build-in-container.sh build --examples`), then run it in the test image:
+The workspace CI has no ROS, so the `ROS 2 bridge` workflow (`.github/workflows/ros2-bridge.yml`) checks this crate in the `ros:jazzy-ros-core` image. It runs when this crate, `core/` or the workspace manifest changes. It checks formatting and Clippy and builds the examples. Then `tests/roundtrip.py` relays 30 images ROS → raio → ROS on Fast DDS, Cyclone DDS and Zenoh. A run fails unless every image comes back intact and in order, lent rather than copied, and, on Fast DDS and Cyclone DDS, acknowledged. On Zenoh, which cannot report acknowledgements, the run checks that the node is told so. To run the same check locally, build the examples (`./build-in-container.sh build --examples`), then run it in the test image:
 
 ```bash
 docker run --rm -e RMW_IMPLEMENTATION=rmw_zenoh_cpp -v "$PWD:/b" raio-ros2-test:jazzy \

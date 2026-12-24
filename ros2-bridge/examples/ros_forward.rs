@@ -22,7 +22,7 @@ impl Forwarder {
     async fn forward(&self) {
         let image_type = "sensor_msgs/msg/Image";
         let output = RosOutput::open("/camera/forwarded", image_type, Qos::default()).unwrap();
-        let _camera = RosInput::start(
+        let camera = RosInput::start(
             &self.node,
             "/camera/image",
             image_type,
@@ -34,6 +34,8 @@ impl Forwarder {
         while let Some((image, _)) = self.images.wait().await {
             output.publish(image.bytes()).unwrap();
         }
+        // The loop ends when the input closes the action, as it does on an error.
+        camera.stop().unwrap();
     }
 }
 
