@@ -2620,7 +2620,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "raio-macros"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "raio-record-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bincode",
  "raio-rs",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "raio-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bincode",
  "const_format",
@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "raio-telemetry-py"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
  "raio-rs",
@@ -2665,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "raio-telemetry-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "raio-record-rs",
  "raio-rs",
