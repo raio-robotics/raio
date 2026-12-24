@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/raio-robotics/raio/compare/v0.2.0...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* **benchmark:** compare native Raio and Isaac ROS AprilTag on NVIDIA OVX A40 and Jetson Orin ([#8](https://github.com/raio-robotics/raio/issues/8)) ([1fee88f](https://github.com/raio-robotics/raio/commit/1fee88fc250895def456bf51672bec6949a37636))
+* maxwait ([#19](https://github.com/raio-robotics/raio/issues/19)) ([6237802](https://github.com/raio-robotics/raio/commit/6237802c794cc5a9abbf3a2a2c74f1e28e0b9c17))
+* node maxwait ([#27](https://github.com/raio-robotics/raio/issues/27)) ([acc64df](https://github.com/raio-robotics/raio/commit/acc64df54ab283bd2eea1c3cbac762ead7bde702))
+* **ros2:** bridge ROS 2 topics into and out of raio nodes ([#18](https://github.com/raio-robotics/raio/issues/18)) ([7a39ced](https://github.com/raio-robotics/raio/commit/7a39ced8d10b0e31f3263d1879d86e2964162f16))
+* worker threads ([#24](https://github.com/raio-robotics/raio/issues/24)) ([daa09af](https://github.com/raio-robotics/raio/commit/daa09afd2cfce05aafbc8e8fcd66e58e539c90c6))
+
+
+### Bug Fixes
+
+* deterministic shutdown ([#28](https://github.com/raio-robotics/raio/issues/28)) ([7f252e0](https://github.com/raio-robotics/raio/commit/7f252e03e3b7b000af7cf51c1f0639c762570d6e))
+* write each line on standard error in one write ([#29](https://github.com/raio-robotics/raio/issues/29)) ([b25c4b0](https://github.com/raio-robotics/raio/commit/b25c4b0aedb260f4b96b6002c5b4ba2582420020))
+
 ## [0.2.0](https://github.com/raio-robotics/raio/compare/v0.1.0...v0.2.0) (2026-11-23)
 
 

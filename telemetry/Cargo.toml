@@ -4,7 +4,7 @@ resolver = "3"
 members = ["python"]
 
 [workspace.package]
-version = "0.2.0" # x-release-please-version
+version = "0.3.0" # x-release-please-version
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/raio-robotics/raio"
@@ -24,7 +24,7 @@ categories = ["asynchronous", "development-tools::debugging", "visualization"]
 name = "raio_telemetry"
 
 [dependencies]
-raio-rs = {path = "../core", version = "0.2.0"} # x-release-please-version
+raio-rs = {path = "../core", version = "0.3.0"} # x-release-please-version
 # The client of the Rerun viewer, without the viewer and without Rerun's other features. The
 # viewer has to have this version: `docs/docs/tutorial/telemetry.md` installs it with
 # `rerun-sdk==0.47.0`, which changes with this line.

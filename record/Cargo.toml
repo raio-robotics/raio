@@ -15,5 +15,5 @@ name = "raio_record"
 [dependencies]
 bincode = {version = "2", features = ["serde"]} # Encodes the records of a recording.
 # `serde_bytes` writes each recorded value as one block of bytes.
-raio-rs = {path = "../core", version = "0.2.0", features = ["serde_bytes"]} # x-release-please-version
+raio-rs = {path = "../core", version = "0.3.0", features = ["serde_bytes"]} # x-release-please-version
 serde = "1.0"
