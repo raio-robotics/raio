@@ -1,0 +1,7 @@
+# The test image for raio-ros2: ROS 2 Jazzy with the Fast DDS, Cyclone DDS and Zenoh middlewares,
+# so that inputs can be checked on each. Tag it raio-ros2-test:jazzy:
+#   docker build -t raio-ros2-test:jazzy -f ros2-bridge/Dockerfile.test ros2-bridge
+FROM ros:jazzy-ros-core
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-jazzy-rmw-cyclonedds-cpp ros-jazzy-rmw-zenoh-cpp \
+    && rm -rf /var/lib/apt/lists/*
