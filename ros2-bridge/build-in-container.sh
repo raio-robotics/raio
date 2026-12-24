@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build raio-ros2 in a ROS 2 Jazzy container with a C compiler, using the host's Rust toolchain.
 # The image is ros:jazzy-ros-core plus build-essential (tag raio-ros2-build:jazzy).
+# Cargo must be in $CARGO_HOME/bin (by default ~/.cargo/bin), where rustup installs it.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cargo_home=${CARGO_HOME:-$HOME/.cargo}

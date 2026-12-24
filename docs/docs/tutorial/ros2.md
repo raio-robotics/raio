@@ -19,7 +19,8 @@ source /opt/ros/jazzy/setup.bash
 ## Receiving a Topic
 
 **`RosInput::start(&node, topic, message_type, options, action.handle())`** subscribes to `topic` and sends each message to the action as a [physical event](actions.md): the message has the time of the wall clock at its arrival as its
-timestamp. The input stops when it is dropped, so the task keeps it in a variable until it no longer needs the topic. If taking a message fails, the input closes the action, which ends the loop, and **`camera.stop()`** returns the error.
+timestamp. The input stops when it is dropped, so the task keeps it in a variable until it no longer needs the topic. If taking a message fails, the input drops its handle, which closes an action that has no other producer and ends the
+loop; **`camera.stop()`** then returns the error.
 
 Below, `Viewer` prints the size of each image that a camera publishes on `/camera/image`.
 
